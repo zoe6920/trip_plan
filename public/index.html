@@ -243,32 +243,69 @@
   <div id="join-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="modal-header">
-        <h2>👋 輸入你的名字加入行程</h2>
+        <h2 id="join-modal-title">👋 歡迎加入東京行程規劃</h2>
         <button id="btn-close-join" class="modal-close hidden" type="button">✕</button>
       </div>
-      <p class="modal-desc">
-        加入後你可以貼上 Google Maps 地點、投票或備註，所有同伴的畫面會即時同步並自動計算最佳路線順序。
-      </p>
-      <form id="join-form" class="modal-form">
-        <label class="form-field">
-          <span>你的名字 / 暱稱</span>
-          <input id="join-name-input" type="text" maxlength="30" required placeholder="例如：Zoe、小明、Ken…" />
-        </label>
 
-        <div class="form-field">
-          <span>選擇代表頭像</span>
-          <div id="emoji-picker" class="picker-row"></div>
+      <!-- Step 1: New vs Existing Member Choice -->
+      <div id="join-choice-step">
+        <p class="modal-desc">
+          請問你是第一次加入的新成員，還是已經加入過的舊成員？
+        </p>
+        <div class="member-mode-grid">
+          <button id="btn-mode-new" class="member-mode-card" type="button">
+            <span class="member-mode-icon">🆕</span>
+            <span class="member-mode-title">我是新成員</span>
+            <span class="member-mode-sub">建立新的名字、頭像與代表色</span>
+          </button>
+          <button id="btn-mode-existing" class="member-mode-card" type="button">
+            <span class="member-mode-icon">🙋</span>
+            <span class="member-mode-title">我是舊成員</span>
+            <span class="member-mode-sub">從現有旅伴名單快速登入</span>
+            <span id="existing-member-count" class="member-mode-badge">尚無舊成員</span>
+          </button>
         </div>
+      </div>
 
-        <div class="form-field">
-          <span>選擇代表色</span>
-          <div id="color-picker" class="picker-row"></div>
+      <!-- Step 2a: Existing Member List -->
+      <div id="join-existing-step" class="hidden">
+        <div class="join-step-nav">
+          <button id="btn-back-from-existing" class="btn btn-ghost btn-xs" type="button">← 返回選擇身分</button>
         </div>
+        <p class="modal-desc">點選你的名字即可立刻繼續編輯行程：</p>
+        <div id="existing-members-list" class="existing-members-list"></div>
+      </div>
 
-        <div class="modal-footer">
-          <button class="btn btn-primary btn-full" type="submit">加入並開始排行程</button>
+      <!-- Step 2b: New Member Form -->
+      <div id="join-new-step" class="hidden">
+        <div class="join-step-nav">
+          <button id="btn-back-from-new" class="btn btn-ghost btn-xs" type="button">← 返回選擇身分</button>
         </div>
-      </form>
+        <p class="modal-desc">
+          輸入你的名字與代表頭像後，就可以開始貼上 Google Maps 地點並即時同步排序。
+        </p>
+        <form id="join-form" class="modal-form">
+          <label class="form-field">
+            <span>你的名字 / 暱稱</span>
+            <input id="join-name-input" type="text" maxlength="30" required placeholder="例如：Zoe、小明、Ken…" />
+          </label>
+          <div id="join-name-warning" class="form-warning hidden"></div>
+
+          <div class="form-field">
+            <span>選擇代表頭像</span>
+            <div id="emoji-picker" class="picker-row"></div>
+          </div>
+
+          <div class="form-field">
+            <span>選擇代表色</span>
+            <div id="color-picker" class="picker-row"></div>
+          </div>
+
+          <div class="modal-footer">
+            <button class="btn btn-primary btn-full" type="submit">建立新成員並加入行程</button>
+          </div>
+        </form>
+      </div>
     </div>
   </div>
 

@@ -1270,6 +1270,131 @@ html, body {
   box-shadow: 0 0 0 2.5px var(--text);
 }
 
+.member-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.member-mode-card {
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+  border-radius: var(--radius-md);
+  padding: 16px 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, transform 0.12s;
+}
+
+.member-mode-card:hover {
+  border-color: var(--accent);
+  background: #FFF1F2;
+  transform: translateY(-1px);
+}
+
+.member-mode-icon {
+  font-size: 24px;
+}
+
+.member-mode-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.member-mode-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.member-mode-badge {
+  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+}
+
+.join-step-nav {
+  margin: 10px 0 4px;
+}
+
+.existing-members-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.existing-member-btn {
+  border: 1.5px solid var(--border);
+  background: var(--surface-subtle);
+  border-radius: var(--radius-md);
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.existing-member-btn:hover {
+  border-color: var(--accent);
+  background: #FFF1F2;
+}
+
+.existing-member-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.existing-member-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.last-used-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #FEF3C7;
+  color: #92400E;
+}
+
+.form-warning {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: #FEF2F2;
+  border: 1px solid #FECACA;
+  color: #B91C1C;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+@media (max-width: 520px) {
+  .member-mode-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .hotel-search-row {
   display: flex;
   gap: 8px;

@@ -128,8 +128,18 @@ const el = {
   tabMobileMap: document.getElementById('tab-mobile-map'),
   joinModal: document.getElementById('join-modal'),
   btnCloseJoin: document.getElementById('btn-close-join'),
+  joinChoiceStep: document.getElementById('join-choice-step'),
+  joinExistingStep: document.getElementById('join-existing-step'),
+  joinNewStep: document.getElementById('join-new-step'),
+  btnModeNew: document.getElementById('btn-mode-new'),
+  btnModeExisting: document.getElementById('btn-mode-existing'),
+  existingMemberCount: document.getElementById('existing-member-count'),
+  existingMembersList: document.getElementById('existing-members-list'),
+  btnBackFromExisting: document.getElementById('btn-back-from-existing'),
+  btnBackFromNew: document.getElementById('btn-back-from-new'),
   joinForm: document.getElementById('join-form'),
   joinNameInput: document.getElementById('join-name-input'),
+  joinNameWarning: document.getElementById('join-name-warning'),
   emojiPicker: document.getElementById('emoji-picker'),
   colorPicker: document.getElementById('color-picker'),
   hotelModal: document.getElementById('hotel-modal'),
@@ -930,14 +940,7 @@ function connectRealtime() {
   }
 }
 
-function openJoinModal(allowClose = true) {
-  el.btnCloseJoin.classList.toggle('hidden', !allowClose);
-  if (state.currentUser) {
-    el.joinNameInput.value = state.currentUser.name;
-    state.joinFormEmoji = state.currentUser.emoji || AVATAR_EMOJIS[0];
-    state.joinFormColor = state.currentUser.color || AVATAR_COLORS[0];
-  }
-
+function renderJoinPickers() {
   el.emojiPicker.innerHTML = AVATAR_EMOJIS.map(
     (e) =>
       `<button type="button" class="emoji-choice ${
@@ -951,9 +954,96 @@ function openJoinModal(allowClose = true) {
         state.joinFormColor === c ? 'selected' : ''
       }" data-color="${c}" style="background:${c}"></button>`
   ).join('');
+}
 
+function renderExistingMembersList() {
+  const members = state.room?.members || [];
+  if (members.length === 0) {
+    el.existingMembersList.innerHTML = `
+      <div class="empty-state" style="padding:18px;margin-bottom:0;">
+        <p style="margin-bottom:10px;">目前這個行程房間還沒有成員。</p>
+        <button id="btn-empty-create-new" class="btn btn-primary btn-sm" type="button">
+          🆕 立即建立新成員
+        </button>
+      </div>
+    `;
+    return;
+  }
+
+  const counts = new Map();
+  for (const p of state.room?.places || []) {
+    counts.set(p.addedBy, (counts.get(p.addedBy) || 0) + 1);
+  }
+  const onlineSet = new Set(state.onlineMembers || []);
+
+  el.existingMembersList.innerHTML = members
+    .map((m, idx) => {
+      const isLastUsed = Boolean(state.currentUser?.name && state.currentUser.name === m.name);
+      const isOnline = onlineSet.has(m.name);
+      const spotCount = counts.get(m.name) || 0;
+      return `
+        <button class="existing-member-btn" type="button" data-member-idx="${idx}">
+          <span class="existing-member-left">
+            <span class="companion-dot ${isOnline ? 'online' : ''}"></span>
+            <span>${escapeHtml(m.emoji || '🧳')}</span>
+            <span style="color:${escapeHtml(m.color || '#1C1917')}">${escapeHtml(m.name)}</span>
+          </span>
+          <span class="existing-member-right">
+            ${isLastUsed ? '<span class="last-used-pill">上次使用</span>' : ''}
+            <span>${spotCount} 個景點</span>
+          </span>
+        </button>
+      `;
+    })
+    .join('');
+}
+
+function setJoinStep(step) {
+  el.joinChoiceStep.classList.toggle('hidden', step !== 'choice');
+  el.joinExistingStep.classList.toggle('hidden', step !== 'existing');
+  el.joinNewStep.classList.toggle('hidden', step !== 'new');
+
+  if (step === 'existing') {
+    renderExistingMembersList();
+  } else if (step === 'new') {
+    const memberCount = (state.room?.members || []).length;
+    state.joinFormEmoji = AVATAR_EMOJIS[memberCount % AVATAR_EMOJIS.length];
+    state.joinFormColor = AVATAR_COLORS[memberCount % AVATAR_COLORS.length];
+    el.joinNameInput.value = '';
+    el.joinNameWarning.textContent = '';
+    el.joinNameWarning.classList.add('hidden');
+    renderJoinPickers();
+    el.joinNameInput.focus();
+  }
+}
+
+function openJoinModal(allowClose = true) {
+  el.btnCloseJoin.classList.toggle('hidden', !allowClose);
+  const memberCount = (state.room?.members || []).length;
+  el.existingMemberCount.textContent =
+    memberCount > 0 ? `目前已有 ${memberCount} 位成員` : '尚無舊成員';
+  setJoinStep('choice');
   el.joinModal.classList.remove('hidden');
-  el.joinNameInput.focus();
+}
+
+async function completeMemberLogin(member, { isReturning = false } = {}) {
+  const data = await apiJson(`/api/rooms/${encodeURIComponent(roomId)}/members`, {
+    method: 'POST',
+    body: JSON.stringify(member),
+  });
+  saveMember(data.member);
+  state.room = data.room;
+  state.itinerary = data.itinerary;
+  state.onlineMembers = data.onlineMembers || [];
+  el.joinModal.classList.add('hidden');
+  connectRealtime();
+  renderAll();
+  showToast(
+    isReturning
+      ? `歡迎回來，${data.member.name}！已切換為你的身份`
+      : `歡迎加入，${data.member.name}！現在可以開始貼上 Google Maps 地點了`,
+    'success'
+  );
 }
 
 async function openHotelModal() {
@@ -1036,6 +1126,31 @@ function bindEvents() {
 
   // Join modal
   el.btnCloseJoin.addEventListener('click', () => el.joinModal.classList.add('hidden'));
+  el.btnModeNew.addEventListener('click', () => setJoinStep('new'));
+  el.btnModeExisting.addEventListener('click', () => setJoinStep('existing'));
+  el.btnBackFromExisting.addEventListener('click', () => setJoinStep('choice'));
+  el.btnBackFromNew.addEventListener('click', () => setJoinStep('choice'));
+  el.existingMembersList.addEventListener('click', async (e) => {
+    if (e.target.closest('#btn-empty-create-new')) {
+      setJoinStep('new');
+      return;
+    }
+    const btn = e.target.closest('.existing-member-btn');
+    if (!btn) return;
+    const member = (state.room?.members || [])[Number(btn.dataset.memberIdx)];
+    if (!member) return;
+    try {
+      await completeMemberLogin(
+        { name: member.name, emoji: member.emoji, color: member.color },
+        { isReturning: true }
+      );
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+  el.joinNameInput.addEventListener('input', () => {
+    el.joinNameWarning.classList.add('hidden');
+  });
   el.emojiPicker.addEventListener('click', (e) => {
     const btn = e.target.closest('.emoji-choice');
     if (!btn) return;
@@ -1052,20 +1167,19 @@ function bindEvents() {
     e.preventDefault();
     const name = el.joinNameInput.value.trim();
     if (!name) return;
+
+    const existing = (state.room?.members || []).find(
+      (m) => m.name.trim().toLowerCase() === name.toLowerCase()
+    );
+    if (existing) {
+      el.joinNameWarning.textContent = `「${existing.name}」已經是舊成員囉！請點上方「返回選擇身分 → 我是舊成員」直接登入，或輸入不同的名字。`;
+      el.joinNameWarning.classList.remove('hidden');
+      return;
+    }
+
     const member = { name, emoji: state.joinFormEmoji, color: state.joinFormColor };
     try {
-      const data = await apiJson(`/api/rooms/${encodeURIComponent(roomId)}/members`, {
-        method: 'POST',
-        body: JSON.stringify(member),
-      });
-      saveMember(data.member);
-      state.room = data.room;
-      state.itinerary = data.itinerary;
-      state.onlineMembers = data.onlineMembers || [];
-      el.joinModal.classList.add('hidden');
-      connectRealtime();
-      renderAll();
-      showToast(`歡迎加入，${name}！現在可以開始貼上 Google Maps 地點了`, 'success');
+      await completeMemberLogin(member, { isReturning: false });
     } catch (err) {
       showToast(err.message, 'error');
     }
@@ -1379,16 +1493,8 @@ async function init() {
     state.onlineMembers = data.onlineMembers || [];
     renderAll({ fitMap: true });
 
-    if (state.currentUser?.name) {
-      await apiJson(`/api/rooms/${encodeURIComponent(roomId)}/members`, {
-        method: 'POST',
-        body: JSON.stringify(state.currentUser),
-      }).catch(() => {});
-      connectRealtime();
-    } else {
-      connectRealtime();
-      openJoinModal(false);
-    }
+    connectRealtime();
+    openJoinModal(false);
   } catch (err) {
     showToast(`無法載入行程資料：${err.message}`, 'error');
   }
