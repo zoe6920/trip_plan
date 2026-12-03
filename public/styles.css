@@ -1156,6 +1156,37 @@ html, body {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
 }
 
+.leaflet-tooltip.map-pin-label {
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid #D6D3CD;
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #1C1917;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+  max-width: 155px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+}
+
+.leaflet-tooltip.map-pin-label::before {
+  display: none;
+}
+
+.leaflet-tooltip.map-pin-label-hotel {
+  border-color: #FDA4AF;
+  background: #FFF1F2;
+  color: #9F1239;
+}
+
+.leaflet-tooltip.map-pin-label-airport {
+  border-color: #CBD5E1;
+  color: #334155;
+}
+
 /* Modals */
 .modal-backdrop {
   position: fixed;

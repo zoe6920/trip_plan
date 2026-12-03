@@ -207,6 +207,7 @@ export function createMapController({ containerEl, onSelectPlace, onPickLocation
             <g class="svg-stop" data-place-id="${escapeHtml(s.id)}" style="cursor:pointer">
               <circle cx="${xy.x}" cy="${xy.y}" r="13" fill="${day.color}" stroke="#fff" stroke-width="2" />
               <text x="${xy.x}" y="${xy.y + 4}" text-anchor="middle" fill="#fff" font-size="11" font-weight="700">${s.orderInDay}</text>
+              <text x="${xy.x + 17}" y="${xy.y + 4}" fill="#1C1917" stroke="#fff" stroke-width="3" paint-order="stroke" font-size="11" font-weight="700">${escapeHtml(s.name)}</text>
               <title>${escapeHtml(s.name)}</title>
             </g>
           `;
@@ -216,6 +217,7 @@ export function createMapController({ containerEl, onSelectPlace, onPickLocation
 
     const hXY = project(hotel.lat, hotel.lng);
     const nXY = project(NARITA_AIRPORT.lat, NARITA_AIRPORT.lng);
+    const hotelLabel = hotel.isPlaceholder ? '飯店（未設定）' : hotel.name;
 
     containerEl.innerHTML = `
       <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:100%;background:#EEF2F6;display:block;">
@@ -225,11 +227,13 @@ export function createMapController({ containerEl, onSelectPlace, onPickLocation
         <g>
           <circle cx="${nXY.x}" cy="${nXY.y}" r="14" fill="#fff" stroke="#1C1917" stroke-width="2" />
           <text x="${nXY.x}" y="${nXY.y + 5}" text-anchor="middle" font-size="14">✈️</text>
+          <text x="${nXY.x + 18}" y="${nXY.y + 4}" fill="#1C1917" stroke="#fff" stroke-width="3" paint-order="stroke" font-size="11" font-weight="700">成田機場 NRT</text>
           <title>${escapeHtml(NARITA_AIRPORT.name)}</title>
         </g>
         <g>
           <circle cx="${hXY.x}" cy="${hXY.y}" r="14" fill="#fff" stroke="#1C1917" stroke-width="2" />
           <text x="${hXY.x}" y="${hXY.y + 5}" text-anchor="middle" font-size="14">🏨</text>
+          <text x="${hXY.x + 18}" y="${hXY.y + 4}" fill="#9F1239" stroke="#fff" stroke-width="3" paint-order="stroke" font-size="11" font-weight="700">${escapeHtml(hotelLabel)}</text>
           <title>${escapeHtml(hotel.name)}</title>
         </g>
         ${stopsSvg}
@@ -280,12 +284,20 @@ export function createMapController({ containerEl, onSelectPlace, onPickLocation
         iconSize: [32, 32],
         iconAnchor: [16, 16],
       }),
-    }).bindPopup(
-      `<strong>${escapeHtml(NARITA_AIRPORT.name)}</strong><br/>2/26 16:20 抵達 · 3/2 12:10 起飛`
-    );
+    })
+      .bindTooltip('成田機場 NRT', {
+        permanent: true,
+        direction: 'right',
+        offset: [16, 0],
+        className: 'map-pin-label map-pin-label-airport',
+      })
+      .bindPopup(
+        `<strong>${escapeHtml(NARITA_AIRPORT.name)}</strong><br/>2/26 16:20 抵達 · 3/2 12:10 起飛`
+      );
     nrtMarker.addTo(overlayLayer);
 
     // Hotel marker
+    const hotelLabel = hotel.isPlaceholder ? '飯店（未設定）' : hotel.name;
     const hotelMarker = L.marker([hotel.lat, hotel.lng], {
       icon: L.divIcon({
         className: 'custom-pin-icon',
@@ -294,11 +306,18 @@ export function createMapController({ containerEl, onSelectPlace, onPickLocation
         iconAnchor: [16, 16],
       }),
       zIndexOffset: 500,
-    }).bindPopup(
-      `<strong>🏨 Check-in 飯店</strong><br/>${escapeHtml(hotel.name)}<br/><a href="${escapeHtml(
-        safeHttpUrl(hotel.googleMapsUrl)
-      )}" target="_blank" rel="noopener noreferrer">在 Google Maps 查看</a>`
-    );
+    })
+      .bindTooltip(escapeHtml(hotelLabel), {
+        permanent: true,
+        direction: 'right',
+        offset: [16, 0],
+        className: 'map-pin-label map-pin-label-hotel',
+      })
+      .bindPopup(
+        `<strong>🏨 Check-in 飯店</strong><br/>${escapeHtml(hotel.name)}<br/><a href="${escapeHtml(
+          safeHttpUrl(hotel.googleMapsUrl)
+        )}" target="_blank" rel="noopener noreferrer">在 Google Maps 查看</a>`
+      );
     hotelMarker.addTo(overlayLayer);
 
     const visibleDays = (itinerary?.days || []).filter(
@@ -375,6 +394,12 @@ export function createMapController({ containerEl, onSelectPlace, onPickLocation
             </div>
           </div>
         `;
+        marker.bindTooltip(escapeHtml(stop.name), {
+          permanent: true,
+          direction: 'right',
+          offset: [14, 0],
+          className: 'map-pin-label',
+        });
         marker.bindPopup(popupHtml);
         marker.on('click', () => {
           if (typeof onSelectPlace === 'function') {

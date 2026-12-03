@@ -12,7 +12,10 @@ import {
   optimizeDayOrder,
   optimizeItinerary,
 } from '../public/optimizer.js';
-import { parseGoogleMapsInput } from '../lib/gmap-parser.mjs';
+import {
+  parseGoogleMapsInput,
+  splitGooglePlaceNameAndAddress,
+} from '../lib/gmap-parser.mjs';
 import {
   fetchOsrmRoute,
   reverseGeocodeFree,
@@ -261,6 +264,115 @@ describe('Google Maps URL & Input Parser', () => {
     assert.equal(parsed.lat, 35.710063);
     assert.equal(parsed.lng, 139.8107);
     assert.equal(parsed.source, 'google-maps-shortlink');
+  });
+
+  it('strips Japanese postal address prefixes cleanly and ignores generic og:image IP center coords', async () => {
+    const mobileHotelUrl =
+      'https://www.google.com/maps/place/%E6%97%A5%E6%9C%AC%E3%80%92110-0015+Tokyo,+Taito+City,+Higashiueno,+4+Chome%E2%88%9220%E2%88%925+Terra+Hotel+Ueno+-+JR%E4%B8%8A%E9%87%8E%E9%A7%85/data=!4m2!3m1!1s0x60188f018bc7e885:0x79a658838f27cf44';
+
+    const genericGoogleSpaHtml = `
+      <html>
+        <head>
+          <title>Google 地圖</title>
+          <meta content="Google Maps" property="og:title">
+          <meta content="https://maps.google.com/maps/api/staticmap?center=37.545574%2C-121.96905&zoom=15" property="og:image">
+        </head>
+      </html>
+    `;
+
+    const mockFetch = async (url) => {
+      const s = String(url);
+      if (s.includes('google.com/maps')) {
+        return {
+          status: 200,
+          headers: new Headers(),
+          url: mobileHotelUrl,
+          text: async () => genericGoogleSpaHtml,
+        };
+      }
+      if (s.startsWith('https://photon.komoot.io/api/')) {
+        return {
+          ok: true,
+          json: async () => ({
+            features: [
+              {
+                geometry: { coordinates: [139.779774, 35.712631] },
+                properties: { name: '台東区役所', district: '東上野', city: '東京' },
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: false };
+    };
+
+    const parsed = await parseGoogleMapsInput(mobileHotelUrl, { fetchImpl: mockFetch });
+    assert.equal(parsed.name, 'Terra Hotel Ueno - JR上野駅');
+    assert.equal(parsed.lat, 35.712631);
+    assert.equal(parsed.lng, 139.779774);
+  });
+
+  it('splits Kanji prefix, name-first formats, ascending geocode candidates, and preserves numbered place names', () => {
+    const hotel = splitGooglePlaceNameAndAddress(
+      '日本〒110-0015 Tokyo, Taito City, Higashiueno, 4 Chome−20−5 Terra Hotel Ueno - JR上野駅'
+    );
+    assert.equal(hotel.displayName, 'Terra Hotel Ueno - JR上野駅');
+    assert.ok(hotel.geocodeCandidates.includes('Higashiueno 4-20-5 Taito Tokyo'));
+
+    const kanji = splitGooglePlaceNameAndAddress('日本〒111-0032 東京都台東区浅草2丁目3−1 浅草寺');
+    assert.equal(kanji.displayName, '浅草寺');
+    assert.ok(kanji.geocodeQuery.includes('2-3-1'));
+
+    const nameFirst = splitGooglePlaceNameAndAddress('淺草寺, 日本〒111-0032 東京都台東区浅草2丁目3−1');
+    assert.equal(nameFirst.displayName, '淺草寺');
+
+    const shibuya109 = splitGooglePlaceNameAndAddress('SHIBUYA 109');
+    assert.equal(shibuya109.displayName, 'SHIBUYA 109');
+  });
+
+  it('reverse-geocodes coordinate-only Google Maps links into readable names', async () => {
+    const mockFetch = async (url) => {
+      if (String(url).startsWith('https://photon.komoot.io/reverse')) {
+        return {
+          ok: true,
+          json: async () => ({
+            features: [{ properties: { name: '淺草寺 雷門', district: '淺草', city: '東京' } }],
+          }),
+        };
+      }
+      return { ok: false };
+    };
+
+    const parsed = await parseGoogleMapsInput('https://maps.google.com/?q=35.7148,139.7967', {
+      fetchImpl: mockFetch,
+    });
+    assert.equal(parsed.name, '淺草寺 雷門');
+    assert.equal(parsed.lat, 35.7148);
+    assert.equal(parsed.lng, 139.7967);
+  });
+
+  it('unwraps /sorry/index?continue=... redirects on short links without losing place name or coords', async () => {
+    const targetUrl =
+      'https://www.google.com/maps/place/%E6%9D%B1%E4%BA%AC%E9%90%B5%E5%A1%94/data=!4m2!3m1!1s0x0:0x0!8m2!3d35.658580!4d139.745433';
+    const sorryUrl = `https://www.google.com/sorry/index?continue=${encodeURIComponent(targetUrl)}`;
+
+    const mockFetch = async (url) => {
+      if (String(url).startsWith('https://maps.app.goo.gl/')) {
+        return {
+          status: 302,
+          headers: new Headers({ location: sorryUrl }),
+          url,
+        };
+      }
+      throw new Error('Should not fetch target after extracting coords from unwrapped URL');
+    };
+
+    const parsed = await parseGoogleMapsInput('https://maps.app.goo.gl/SorryTest123', {
+      fetchImpl: mockFetch,
+    });
+    assert.equal(parsed.name, '東京鐵塔');
+    assert.equal(parsed.lat, 35.65858);
+    assert.equal(parsed.lng, 139.745433);
   });
 });
 
