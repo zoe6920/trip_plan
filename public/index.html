@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>東京同行規劃｜2/26 – 3/2 智慧行程排序</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link
+    rel="stylesheet"
+    href="/vendor/leaflet.css"
+  />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand-group">
+          <div class="brand-badge">🗾</div>
+          <div class="brand-text">
+            <div class="title-row">
+              <h1 id="trip-title" class="trip-title">東京五天四夜同行之旅 (2/26 – 3/2)</h1>
+              <span id="room-badge" class="room-badge" title="目前行程房間代碼"></span>
+              <span id="sse-status" class="sse-pill sse-connecting">連線中…</span>
+            </div>
+            <div class="flight-pills">
+              <span class="flight-pill arrival">✈️ 2/26 (五) 16:20 抵達成田 → 先去 Check-in</span>
+              <span class="flight-pill departure">🛫 3/2 (二) 12:10 成田離境（09:40 前抵機場）</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <div id="companions-bar" class="companions-bar" aria-label="旅伴列表"></div>
+          <div class="action-buttons">
+            <button id="btn-switch-user" class="btn btn-ghost btn-sm" type="button">
+              👤 <span id="current-user-label">設定名字</span>
+            </button>
+            <button id="btn-invite" class="btn btn-secondary btn-sm" type="button">
+              🔗 邀請同伴
+            </button>
+            <button id="btn-settings" class="btn btn-ghost btn-sm" type="button">
+              ⚙️ 行程設定
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Check-in Hotel Bar + Smart Add Place Panel -->
+    <section class="control-deck">
+      <div class="control-deck-inner">
+        <!-- Hotel Banner -->
+        <div id="hotel-bar" class="hotel-bar">
+          <div class="hotel-info">
+            <span class="hotel-icon">🏨</span>
+            <div>
+              <div class="hotel-label-row">
+                <span class="hotel-tag">Check-in 住宿樞紐</span>
+                <span id="hotel-warning-badge" class="hotel-warning hidden">尚未指定實際飯店</span>
+              </div>
+              <div id="hotel-name" class="hotel-name">載入中…</div>
+            </div>
+          </div>
+          <div class="hotel-actions">
+            <a
+              id="hotel-gmap-link"
+              class="btn btn-ghost btn-xs"
+              href="#"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              🗺️ 地圖
+            </a>
+            <button id="btn-edit-hotel" class="btn btn-secondary btn-sm" type="button">
+              設定 Check-in 飯店
+            </button>
+          </div>
+        </div>
+
+        <!-- Add Place Card -->
+        <div class="add-place-card">
+          <div class="add-input-row">
+            <div class="search-input-wrap">
+              <span class="input-icon">📍</span>
+              <input
+                id="place-input"
+                type="text"
+                autocomplete="off"
+                placeholder="貼上 Google Maps 連結（含 maps.app.goo.gl 短網址 / 手機分享文字）、搜尋東京景點或輸入座標…"
+              />
+              <button id="btn-clear-input" class="clear-btn hidden" type="button" title="清除">✕</button>
+              <div id="search-dropdown" class="search-dropdown hidden"></div>
+            </div>
+
+            <button id="btn-resolve-input" class="btn btn-primary" type="button">
+              解析 / 加入地點
+            </button>
+            <button id="btn-pick-on-map" class="btn btn-outline" type="button">
+              📌 點地圖加地點
+            </button>
+          </div>
+
+          <!-- Staged Place Preview (shown when a link, search hit, or map click is ready to configure & add) -->
+          <div id="staged-place-box" class="staged-place-box hidden">
+            <div class="staged-header">
+              <div class="staged-title-group">
+                <span class="staged-badge">已鎖定位置</span>
+                <input id="staged-name" class="staged-name-input" type="text" placeholder="地點名稱" />
+                <span id="staged-coords" class="staged-coords"></span>
+              </div>
+              <button id="btn-cancel-staged" class="btn btn-ghost btn-xs" type="button">取消</button>
+            </div>
+
+            <div class="staged-options-grid">
+              <label class="field-inline">
+                <span>停留時間</span>
+                <select id="staged-duration">
+                  <option value="30">30 分鐘</option>
+                  <option value="60">1 小時</option>
+                  <option value="90" selected>1.5 小時</option>
+                  <option value="120">2 小時</option>
+                  <option value="180">3 小時</option>
+                  <option value="240">4 小時</option>
+                  <option value="480">整天 (8 小時)</option>
+                </select>
+              </label>
+
+              <label class="field-inline">
+                <span>偏好時段</span>
+                <select id="staged-timepref">
+                  <option value="any">不限時段</option>
+                  <option value="morning">上午優先</option>
+                  <option value="afternoon">下午優先</option>
+                  <option value="evening">晚上 / 夜景</option>
+                </select>
+              </label>
+
+              <label class="field-inline">
+                <span>日期安排</span>
+                <select id="staged-pinned-day">
+                  <option value="">自動最佳分配</option>
+                  <option value="1">鎖定 Day 1 (2/26)</option>
+                  <option value="2">鎖定 Day 2 (2/27)</option>
+                  <option value="3">鎖定 Day 3 (2/28)</option>
+                  <option value="4">鎖定 Day 4 (3/1)</option>
+                  <option value="5">鎖定 Day 5 (3/2)</option>
+                </select>
+              </label>
+
+              <label class="field-inline field-notes">
+                <span>備註</span>
+                <input id="staged-notes" type="text" placeholder="想吃的店、預約時間或注意事項…" />
+              </label>
+
+              <button id="btn-confirm-add" class="btn btn-primary" type="button">
+                ✨ 加入並自動重算最佳順序
+              </button>
+            </div>
+          </div>
+
+          <!-- Popular Quick-Add Chips -->
+          <div class="quick-chips-row">
+            <button id="btn-toggle-quick" class="quick-toggle" type="button">
+              ⚡ 熱門東京景點一鍵加入 <span id="quick-toggle-arrow">▾</span>
+            </button>
+            <div id="quick-chips-list" class="quick-chips-list"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Mobile View Switcher -->
+    <div class="mobile-view-tabs">
+      <button id="tab-mobile-list" class="mobile-tab active" type="button">📋 最佳化行程時間軸</button>
+      <button id="tab-mobile-map" class="mobile-tab" type="button">🗺️ 互動地圖路線</button>
+    </div>
+
+    <!-- Main 2-Column Workspace -->
+    <main class="workspace">
+      <!-- Left: Itinerary Column -->
+      <section id="itinerary-pane" class="itinerary-pane">
+        <!-- Summary Metrics -->
+        <div id="summary-strip" class="summary-strip"></div>
+
+        <!-- Day Filter Tabs -->
+        <div id="day-tabs" class="day-tabs" role="tablist"></div>
+
+        <!-- Empty State -->
+        <div id="empty-state" class="empty-state hidden">
+          <div class="empty-emoji">🗾</div>
+          <h2>還沒有加入任何景點</h2>
+          <p>
+            請你或同伴在上方貼上 <strong>Google Maps 分享連結</strong>、搜尋東京地名，或點擊上方熱門景點與右側地圖。<br />
+            每加入一個新地點，系統會立刻依據 <strong>2/26 16:20 抵達成田 → Check-in</strong> 與 <strong>3/2 12:10 成田離境</strong> 自動重新計算最佳順序！
+          </p>
+        </div>
+
+        <!-- Day Cards Container -->
+        <div id="timeline-container" class="timeline-container"></div>
+
+        <!-- Unscheduled Overflow Section -->
+        <div id="unscheduled-container" class="unscheduled-container hidden"></div>
+      </section>
+
+      <!-- Right: Sticky Map Column -->
+      <aside id="map-pane" class="map-pane">
+        <div class="map-card">
+          <div class="map-toolbar">
+            <div class="map-toolbar-left">
+              <span class="map-title">🗺️ 東京路線即時地圖</span>
+              <span id="map-mode-hint" class="map-mode-hint hidden">
+                請在地圖上點選位置…
+                <button id="btn-cancel-map-pick" class="btn btn-ghost btn-xs" type="button">取消</button>
+              </span>
+            </div>
+            <div class="map-toolbar-actions">
+              <select id="map-style-select" class="inline-select" aria-label="切換免費地圖圖層">
+                <option value="voyager">✨ CARTO 旅遊地圖</option>
+                <option value="osm">🗺️ OpenStreetMap 標準</option>
+                <option value="gsi">🇯🇵 日本國土地理院 GSI</option>
+                <option value="satellite">🛰️ Esri 衛星影像</option>
+              </select>
+              <button id="btn-fit-map" class="btn btn-ghost btn-xs" type="button">🔍 縮放全覽</button>
+            </div>
+          </div>
+
+          <div id="map-canvas" class="map-canvas"></div>
+
+          <div id="map-legend" class="map-legend"></div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Join / Switch Companion Modal -->
+  <div id="join-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>👋 輸入你的名字加入行程</h2>
+        <button id="btn-close-join" class="modal-close hidden" type="button">✕</button>
+      </div>
+      <p class="modal-desc">
+        加入後你可以貼上 Google Maps 地點、投票或備註，所有同伴的畫面會即時同步並自動計算最佳路線順序。
+      </p>
+      <form id="join-form" class="modal-form">
+        <label class="form-field">
+          <span>你的名字 / 暱稱</span>
+          <input id="join-name-input" type="text" maxlength="30" required placeholder="例如：Zoe、小明、Ken…" />
+        </label>
+
+        <div class="form-field">
+          <span>選擇代表頭像</span>
+          <div id="emoji-picker" class="picker-row"></div>
+        </div>
+
+        <div class="form-field">
+          <span>選擇代表色</span>
+          <div id="color-picker" class="picker-row"></div>
+        </div>
+
+        <div class="modal-footer">
+          <button class="btn btn-primary btn-full" type="submit">加入並開始排行程</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Set Hotel Modal -->
+  <div id="hotel-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>🏨 設定 Check-in 飯店</h2>
+        <button id="btn-close-hotel" class="modal-close" type="button">✕</button>
+      </div>
+      <p class="modal-desc">
+        2/26 16:20 抵達成田後會先前往此飯店 Check-in，之後每天從這裡出發與返回。貼上飯店 Google Maps 連結、搜尋名稱，或選擇住宿樞紐：
+      </p>
+      <div class="modal-form">
+        <div class="hotel-search-row">
+          <input
+            id="hotel-search-input"
+            type="text"
+            placeholder="貼上飯店 Google Maps 連結或輸入飯店名稱（如：東急Stay新宿）…"
+          />
+          <button id="btn-resolve-hotel" class="btn btn-primary" type="button">套用</button>
+        </div>
+        <button id="btn-pick-hotel-map" class="btn btn-outline btn-sm" type="button">
+          📌 直接在地圖上點選飯店位置
+        </button>
+        <div id="hotel-suggestions" class="hotel-suggestions"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Invite Modal -->
+  <div id="invite-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>🔗 邀請同伴一起加地點</h2>
+        <button id="btn-close-invite" class="modal-close" type="button">✕</button>
+      </div>
+      <p class="modal-desc">
+        把下方連結傳給同行朋友，他們打開網頁輸入名字即可一起加入 Google Maps 地點並即時看到最佳化排序：
+      </p>
+      <div class="modal-form">
+        <div class="invite-block">
+          <span class="invite-label">目前頁面連結（支援自訂房間代碼 <code>?room=...</code>）</span>
+          <div class="copy-row">
+            <input id="invite-current-url" type="text" readonly />
+            <button id="btn-copy-current" class="btn btn-primary btn-sm" type="button">複製</button>
+          </div>
+        </div>
+        <div id="invite-lan-block" class="invite-block hidden">
+          <span class="invite-label">同 Wi-Fi / 區網分享網址（手機可直接開啟）</span>
+          <div id="invite-lan-list" class="lan-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>⚙️ 行程與航班設定</h2>
+        <button id="btn-close-settings" class="modal-close" type="button">✕</button>
+      </div>
+      <form id="settings-form" class="modal-form">
+        <label class="form-field">
+          <span>旅程名稱</span>
+          <input id="setting-title" type="text" maxlength="80" required />
+        </label>
+        <div class="settings-grid">
+          <label class="form-field">
+            <span>2/26 抵達成田時間</span>
+            <input id="setting-arrival-time" type="time" required />
+          </label>
+          <label class="form-field">
+            <span>入境與提領行李緩衝 (分鐘)</span>
+            <input id="setting-immigration-min" type="number" min="20" max="180" required />
+          </label>
+          <label class="form-field">
+            <span>飯店 Check-in 耗時 (分鐘)</span>
+            <input id="setting-checkin-min" type="number" min="10" max="120" required />
+          </label>
+          <label class="form-field">
+            <span>3/2 成田起飛時間</span>
+            <input id="setting-departure-time" type="time" required />
+          </label>
+          <label class="form-field">
+            <span>起飛前提前抵達成田 (分鐘)</span>
+            <input id="setting-airport-buffer" type="number" min="60" max="240" required />
+          </label>
+          <label class="form-field">
+            <span>全日出發時間 (Day 2–4)</span>
+            <input id="setting-day-start" type="time" required />
+          </label>
+          <label class="form-field">
+            <span>全日最晚結束 (Day 2–4)</span>
+            <input id="setting-day-end" type="time" required />
+          </label>
+          <label class="form-field">
+            <span>選填：Google Maps API Key（本機瀏覽器儲存）</span>
+            <input id="setting-gmap-key" type="password" placeholder="已免費內建 OSM / Photon / GSI / OSRM 地圖服務，留空即可使用" />
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-primary btn-full" type="submit">儲存設定並重新最佳化排序</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="/vendor/leaflet.js"></script>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

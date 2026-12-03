@@ -1,0 +1,20 @@
+{
+  "name": "tokyo-trip-planner",
+  "version": "1.0.0",
+  "description": "Real-time collaborative Tokyo trip planner with Google Maps import and automatic multi-day route optimization",
+  "type": "module",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "tunnel": "bin\\cloudflared.exe tunnel --url http://localhost:3456 --no-autoupdate",
+    "cf:dev": "wrangler dev",
+    "cf:deploy": "wrangler deploy",
+    "test": "node --test test/optimizer.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.86.0"
+  }
+}

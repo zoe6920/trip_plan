@@ -1,0 +1,520 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import {
+  DEFAULT_HOTEL,
+  NARITA_AIRPORT,
+  estimateTravel,
+  optimizeDayOrder,
+  optimizeItinerary,
+} from '../public/optimizer.js';
+import { parseGoogleMapsInput } from '../lib/gmap-parser.mjs';
+import {
+  fetchOsrmRoute,
+  reverseGeocodeFree,
+  searchFreePlaces,
+} from '../lib/free-map-apis.mjs';
+import { createServer } from '../server.mjs';
+
+/**
+ * Dispatch an HTTP request directly through Node's http.Server instance so tests
+ * verify real HTTP routing, body parsing, headers, and persistence without needing
+ * outbound loopback sockets inside restricted sandboxes.
+ */
+async function invokeServer(server, method, urlPath, bodyObj = null) {
+  const socket = new PassThrough();
+  const req = new http.IncomingMessage(socket);
+  req.method = method;
+  req.url = urlPath;
+  req.headers = {};
+
+  let rawBody = '';
+  if (bodyObj !== null) {
+    rawBody = JSON.stringify(bodyObj);
+    req.headers['content-type'] = 'application/json';
+    req.headers['content-length'] = String(Buffer.byteLength(rawBody));
+  }
+
+  const res = new http.ServerResponse(req);
+  const chunks = [];
+  res.assignSocket(socket);
+  const origWrite = res.write.bind(res);
+  const origEnd = res.end.bind(res);
+
+  res.write = (chunk, encoding, cb) => {
+    if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
+    return origWrite(chunk, encoding, cb);
+  };
+
+  const resultPromise = new Promise((resolve) => {
+    res.end = (chunk, encoding, cb) => {
+      if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
+      const fullText = Buffer.concat(chunks).toString('utf8');
+      // Strip HTTP status/headers prefix written by ServerResponse when socket is assigned
+      const headerSepIdx = fullText.indexOf('\r\n\r\n');
+      const bodyText = headerSepIdx >= 0 ? fullText.slice(headerSepIdx + 4) : fullText;
+      origEnd(chunk, encoding, cb);
+      resolve({
+        status: res.statusCode,
+        headers: res.getHeaders(),
+        text: bodyText,
+        json() {
+          return JSON.parse(bodyText);
+        },
+      });
+    };
+  });
+
+  server.emit('request', req, res);
+  if (rawBody) {
+    req.push(rawBody);
+  }
+  req.push(null);
+
+  return resultPromise;
+}
+
+describe('Multi-day Tokyo Route Optimizer', () => {
+  it('enforces Day 1 arrival at Narita 16:20 and hotel check-in before any sightseeing stop', () => {
+    const itinerary = optimizeItinerary({
+      hotel: { ...DEFAULT_HOTEL, isPlaceholder: false },
+      places: [
+        {
+          id: 'p-asakusa',
+          name: '淺草寺',
+          lat: 35.714765,
+          lng: 139.796655,
+          durationMin: 90,
+          pinnedDay: 1,
+        },
+        {
+          id: 'p-skytree',
+          name: '東京晴空塔',
+          lat: 35.710063,
+          lng: 139.8107,
+          durationMin: 90,
+        },
+      ],
+    });
+
+    const day1 = itinerary.days[0];
+    assert.equal(day1.day, 1);
+
+    const fixedArrive = day1.timeline.find((x) => x.id === 'day1-arrive-nrt');
+    const fixedCheckin = day1.timeline.find((x) => x.id === 'day1-hotel-checkin');
+    assert.ok(fixedArrive);
+    assert.ok(fixedCheckin);
+    assert.equal(fixedArrive.startMin, 16 * 60 + 20);
+    assert.ok(fixedCheckin.startMin > fixedArrive.endMin);
+
+    const checkInIdx = day1.timeline.findIndex((x) => x.id === 'day1-hotel-checkin');
+    const firstPlaceIdx = day1.timeline.findIndex((x) => x.type === 'place');
+    assert.ok(firstPlaceIdx > checkInIdx, 'Sightseeing place must appear after hotel check-in');
+    assert.ok(
+      day1.timeline[firstPlaceIdx].startMin > fixedCheckin.endMin,
+      'Sightseeing start time must be after check-in completes'
+    );
+  });
+
+  it('enforces Day 5 checkout and arrival at Narita at or before 09:40 for 12:10 flight', () => {
+    const itinerary = optimizeItinerary({
+      hotel: {
+        name: '新宿飯店',
+        lat: 35.689607,
+        lng: 139.700571,
+        isPlaceholder: false,
+      },
+      places: [
+        { id: 'p1', name: '淺草寺', lat: 35.714765, lng: 139.796655, durationMin: 120 },
+        { id: 'p2', name: '明治神宮', lat: 35.676398, lng: 139.699326, durationMin: 90 },
+      ],
+    });
+
+    const day5 = itinerary.days[4];
+    assert.equal(day5.day, 5);
+    assert.equal(day5.stops.length, 0, 'Central Tokyo hotel leaves no auto-scheduled sightseeing on Day 5');
+
+    const departNode = day5.timeline.find((x) => x.id === 'day5-depart-nrt');
+    assert.ok(departNode);
+    assert.ok(departNode.startMin <= 9 * 60 + 40, `Expected <= 09:40, got ${departNode.startMin}`);
+  });
+
+  it('clusters East and West Tokyo spots together and beats unoptimized zig-zag travel time', () => {
+    const hotel = { name: '東京車站飯店', lat: 35.681236, lng: 139.767125, isPlaceholder: false };
+    const zigZagPlaces = [
+      { id: 'w1', name: '明治神宮', lat: 35.676398, lng: 139.699326, durationMin: 90 },
+      { id: 'e1', name: '淺草寺', lat: 35.714765, lng: 139.796655, durationMin: 90 },
+      { id: 'w2', name: 'SHIBUYA SKY', lat: 35.658483, lng: 139.702218, durationMin: 90 },
+      { id: 'e2', name: '東京晴空塔', lat: 35.710063, lng: 139.8107, durationMin: 90 },
+      { id: 'w3', name: '原宿竹下通', lat: 35.671645, lng: 139.703121, durationMin: 90 },
+      { id: 'e3', name: '上野恩賜公園', lat: 35.714045, lng: 139.774099, durationMin: 90 },
+    ];
+
+    // Calculate unoptimized single-day zig-zag travel time for comparison
+    let naiveTravel = 0;
+    let prev = hotel;
+    for (const p of zigZagPlaces) {
+      naiveTravel += estimateTravel(prev, p).minutes;
+      prev = p;
+    }
+    naiveTravel += estimateTravel(prev, hotel).minutes;
+
+    const singleDayOptimal = optimizeDayOrder(zigZagPlaces, hotel, hotel, 540);
+    assert.ok(
+      singleDayOptimal.totalTravelMin < naiveTravel,
+      `Optimal single-day travel (${singleDayOptimal.totalTravelMin}m) should beat naive zig-zag (${naiveTravel}m)`
+    );
+
+    const multiDay = optimizeItinerary({ hotel, places: zigZagPlaces });
+    assert.equal(multiDay.summary.scheduledCount, 6);
+
+    // Check that East stops and West stops stay geographically grouped on the same days
+    const dayOf = {};
+    for (const d of multiDay.days) {
+      for (const s of d.stops) dayOf[s.id] = d.day;
+    }
+    assert.equal(dayOf.e1, dayOf.e2, '淺草寺 and 晴空塔 should be grouped on the same day');
+    assert.equal(dayOf.w1, dayOf.w2, '明治神宮 and SHIBUYA SKY should be grouped on the same day');
+  });
+
+  it('recalculates when new places are added and places overflow into unscheduled when full', () => {
+    const hotel = { name: '新宿飯店', lat: 35.689607, lng: 139.700571, isPlaceholder: false };
+    const places = [
+      { id: 'd1', name: '迪士尼樂園', lat: 35.632896, lng: 139.880394, durationMin: 480 },
+      { id: 'd2', name: '迪士尼海洋', lat: 35.626711, lng: 139.885078, durationMin: 480 },
+      { id: 'd3', name: '哈利波特影城', lat: 35.744374, lng: 139.646118, durationMin: 480 },
+    ];
+
+    const first = optimizeItinerary({ hotel, places });
+    assert.equal(first.summary.scheduledCount, 3);
+    assert.equal(first.summary.unscheduledCount, 0);
+
+    // Add a 4th 360-min day trip — Days 2..4 already each hold a 480-min spot, and Day 1 evening can't fit 360 min
+    const second = optimizeItinerary({
+      hotel,
+      places: [
+        ...places,
+        { id: 'd4', name: '富士河口湖', lat: 35.504251, lng: 138.771272, durationMin: 360 },
+      ],
+    });
+    assert.equal(second.summary.scheduledCount, 3);
+    assert.equal(second.summary.unscheduledCount, 1);
+    assert.equal(second.unscheduled[0].id, 'd4');
+  });
+});
+
+describe('Google Maps URL & Input Parser', () => {
+  it('prefers exact !3d...!4d... pin coordinates over @ viewport coordinates', async () => {
+    const url =
+      'https://www.google.com/maps/place/%E6%B7%BA%E8%8D%89%E5%AF%BA/@35.710000,139.790000,15z/data=!3m1!4b1!4m6!3m5!1s0x60188ec1a4463afb:0xab!8m2!3d35.714765!4d139.796655!16z';
+    const parsed = await parseGoogleMapsInput(url);
+    assert.equal(parsed.name, '淺草寺');
+    assert.equal(parsed.lat, 35.714765);
+    assert.equal(parsed.lng, 139.796655);
+  });
+
+  it('parses @lat,lng and ?q=lat,lng URLs', async () => {
+    const atParsed = await parseGoogleMapsInput('https://www.google.com/maps/@35.658580,139.745433,17z');
+    assert.equal(atParsed.lat, 35.65858);
+    assert.equal(atParsed.lng, 139.745433);
+
+    const qParsed = await parseGoogleMapsInput('https://maps.google.com/?q=35.681236,139.767125');
+    assert.equal(qParsed.lat, 35.681236);
+    assert.equal(qParsed.lng, 139.767125);
+  });
+
+  it('parses raw lat, lng coordinates', async () => {
+    const parsed = await parseGoogleMapsInput('35.676398, 139.699326');
+    assert.equal(parsed.lat, 35.676398);
+    assert.equal(parsed.lng, 139.699326);
+    assert.equal(parsed.source, 'coordinates');
+  });
+
+  it('resolves mobile share text with shortened maps.app.goo.gl link via redirect and consent unwrap', async () => {
+    const targetUrl =
+      'https://www.google.com/maps/place/%E6%9D%B1%E4%BA%AC%E6%99%B4%E7%A9%BA%E5%A1%94/data=!4m2!3m1!1s0x0:0x0!8m2!3d35.710063!4d139.810700';
+    const consentUrl = `https://consent.google.com/m?continue=${encodeURIComponent(targetUrl)}`;
+
+    const mockFetch = async (url) => {
+      if (String(url).startsWith('https://maps.app.goo.gl/')) {
+        return {
+          status: 302,
+          headers: new Headers({ location: consentUrl }),
+          url,
+        };
+      }
+      return {
+        status: 200,
+        headers: new Headers(),
+        url: String(url),
+        text: async () => '',
+      };
+    };
+
+    const shareText = '東京晴空塔\nhttps://maps.app.goo.gl/AbCdEf123';
+    const parsed = await parseGoogleMapsInput(shareText, { fetchImpl: mockFetch });
+    assert.equal(parsed.name, '東京晴空塔');
+    assert.equal(parsed.lat, 35.710063);
+    assert.equal(parsed.lng, 139.8107);
+    assert.equal(parsed.source, 'google-maps-shortlink');
+  });
+});
+
+describe('HTTP Collaborative API End-to-End', () => {
+  it('supports room creation, companion joining, hotel update, place CRUD, voting, search, and gmap resolve', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tokyo-trip-test-'));
+    const dataFile = path.join(tmpDir, 'trips.json');
+    const server = createServer({ dataFile, fetchImpl: null });
+
+    try {
+      // 1. Get room & static HTML
+      const indexRes = await invokeServer(server, 'GET', '/');
+      assert.equal(indexRes.status, 200);
+      assert.ok(indexRes.text.includes('東京同行規劃'));
+
+      const roomRes = await invokeServer(server, 'GET', '/api/rooms/test-trip');
+      assert.equal(roomRes.status, 200);
+      const roomJson = roomRes.json();
+      assert.equal(roomJson.room.id, 'test-trip');
+      assert.equal(roomJson.itinerary.days.length, 5);
+
+      // 2. Join two companions
+      const join1 = await invokeServer(server, 'POST', '/api/rooms/test-trip/members', {
+        name: 'Zoe',
+        emoji: '🦊',
+        color: '#E11D48',
+      });
+      assert.equal(join1.status, 200);
+
+      const join2 = await invokeServer(server, 'POST', '/api/rooms/test-trip/members', {
+        name: '小明',
+        emoji: '🐻',
+        color: '#2563EB',
+      });
+      assert.equal(join2.status, 200);
+      const join2Data = join2.json();
+      assert.equal(join2Data.room.members.length, 2);
+
+      // 3. Set check-in hotel
+      const hotelRes = await invokeServer(server, 'PUT', '/api/rooms/test-trip/hotel', {
+        name: '上野三井花園飯店',
+        lat: 35.7125,
+        lng: 139.7768,
+        updatedBy: 'Zoe',
+      });
+      assert.equal(hotelRes.status, 200);
+      const hotelData = hotelRes.json();
+      assert.equal(hotelData.room.hotel.isPlaceholder, false);
+      assert.equal(hotelData.room.hotel.name, '上野三井花園飯店');
+
+      // 4. Add places & verify recalculation
+      const p1Res = await invokeServer(server, 'POST', '/api/rooms/test-trip/places', {
+        name: '淺草寺',
+        lat: 35.714765,
+        lng: 139.796655,
+        durationMin: 90,
+        addedBy: 'Zoe',
+      });
+      assert.equal(p1Res.status, 201);
+      const p1Data = p1Res.json();
+      assert.equal(p1Data.itinerary.summary.scheduledCount, 1);
+
+      const p2Res = await invokeServer(server, 'POST', '/api/rooms/test-trip/places', {
+        name: '東京晴空塔',
+        lat: 35.710063,
+        lng: 139.8107,
+        durationMin: 120,
+        addedBy: '小明',
+      });
+      assert.equal(p2Res.status, 201);
+      const p2Data = p2Res.json();
+      assert.equal(p2Data.itinerary.summary.scheduledCount, 2);
+
+      // 5. Vote & update duration
+      const patchRes = await invokeServer(
+        server,
+        'PATCH',
+        `/api/rooms/test-trip/places/${p1Data.place.id}`,
+        { toggleVoteBy: '小明', durationMin: 120 }
+      );
+      assert.equal(patchRes.status, 200);
+      const patchData = patchRes.json();
+      assert.deepEqual(patchData.place.votes, ['小明']);
+      assert.equal(patchData.place.durationMin, 120);
+
+      // 6. Search, reverse geocode, route & resolve-gmap
+      const searchRes = await invokeServer(
+        server,
+        'GET',
+        `/api/search?q=${encodeURIComponent('明治神宮')}`
+      );
+      assert.equal(searchRes.status, 200);
+      const searchData = searchRes.json();
+      assert.ok(searchData.results.length >= 1);
+      assert.ok(searchData.results[0].name.includes('明治神宮'));
+
+      const reverseRes = await invokeServer(
+        server,
+        'GET',
+        '/api/reverse?lat=35.714765&lng=139.796655'
+      );
+      assert.equal(reverseRes.status, 200);
+      const reverseData = reverseRes.json();
+      assert.ok(reverseData.place.name);
+
+      const reverseBad = await invokeServer(server, 'GET', '/api/reverse?lat=abc&lng=139.7');
+      assert.equal(reverseBad.status, 400);
+
+      const routeRes = await invokeServer(
+        server,
+        'GET',
+        '/api/route?coords=139.7773,35.7138;139.7967,35.7148'
+      );
+      assert.equal(routeRes.status, 200);
+      const routeData = routeRes.json();
+      assert.equal(routeData.fallback, true);
+
+      const routeBad = await invokeServer(server, 'GET', '/api/route?coords=139.77,35.71');
+      assert.equal(routeBad.status, 400);
+
+      const resolveRes = await invokeServer(server, 'POST', '/api/resolve-gmap', {
+        input: 'https://www.google.com/maps/place/Tokyo+Tower/@35.65858,139.745433,17z',
+      });
+      assert.equal(resolveRes.status, 200);
+      const resolveData = resolveRes.json();
+      assert.equal(resolveData.place.lat, 35.65858);
+
+      // 7. Delete place & verify persistence file exists
+      const delRes = await invokeServer(
+        server,
+        'DELETE',
+        `/api/rooms/test-trip/places/${p2Data.place.id}`
+      );
+      assert.equal(delRes.status, 200);
+      const delData = delRes.json();
+      assert.equal(delData.itinerary.summary.scheduledCount, 1);
+      assert.ok(fs.existsSync(dataFile));
+    } finally {
+      server.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Free Map APIs Client (Photon, Nominatim, OSRM)', () => {
+  it('merges and deduplicates Photon search results with local Tokyo spots', async () => {
+    const mockFetch = async (url) => {
+      if (String(url).startsWith('https://photon.komoot.io/api/')) {
+        return {
+          ok: true,
+          json: async () => ({
+            features: [
+              {
+                geometry: { coordinates: [139.796655, 35.714765] }, // near duplicate of Senso-ji
+                properties: { name: '淺草寺雷門重複點', city: '台東區', osm_value: 'temple' },
+              },
+              {
+                geometry: { coordinates: [139.7011, 35.6938] },
+                properties: { name: '一蘭拉麵 新宿中央東口店', district: '新宿', city: '東京', osm_value: 'restaurant' },
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: true, json: async () => [] };
+    };
+
+    const hits = await searchFreePlaces('淺草', { fetchImpl: mockFetch });
+    const sensojiCount = hits.filter(
+      (h) => Math.abs(h.lat - 35.714765) < 0.0008 && Math.abs(h.lng - 139.796655) < 0.0008
+    ).length;
+    assert.equal(sensojiCount, 1, 'Should deduplicate near-identical coordinates');
+    const ichiran = hits.find((h) => h.name.includes('一蘭拉麵'));
+    assert.ok(ichiran);
+    assert.equal(ichiran.category, '美食');
+    assert.equal(ichiran.source, 'photon');
+  });
+
+  it('reverse geocodes with Photon and falls back cleanly on network error', async () => {
+    const mockFetch = async () => ({
+      ok: true,
+      json: async () => ({
+        features: [
+          {
+            properties: {
+              name: '雷門',
+              district: '淺草',
+              city: '台東區',
+            },
+          },
+        ],
+      }),
+    });
+
+    const hit = await reverseGeocodeFree(35.7111, 139.7964, { fetchImpl: mockFetch });
+    assert.equal(hit.name, '雷門');
+    assert.equal(hit.source, 'photon');
+
+    const fallback = await reverseGeocodeFree(35.7111, 139.7964, {
+      fetchImpl: async () => {
+        throw new Error('offline');
+      },
+    });
+    assert.equal(fallback.source, 'fallback');
+    assert.ok(fallback.name.includes('35.7111'));
+  });
+
+  it('converts OSRM GeoJSON [lng, lat] coordinates to Leaflet [lat, lng] and handles failures', async () => {
+    const mockFetch = async (url) => {
+      assert.ok(String(url).includes('139.7773,35.7138;139.7967,35.7148'));
+      return {
+        ok: true,
+        json: async () => ({
+          code: 'Ok',
+          routes: [
+            {
+              distance: 2450,
+              duration: 540,
+              geometry: {
+                type: 'LineString',
+                coordinates: [
+                  [139.7773, 35.7138],
+                  [139.786, 35.7142],
+                  [139.7967, 35.7148],
+                ],
+              },
+            },
+          ],
+        }),
+      };
+    };
+
+    const route = await fetchOsrmRoute(
+      [
+        { lat: 35.7138, lng: 139.7773 },
+        { lat: 35.7148, lng: 139.7967 },
+      ],
+      { fetchImpl: mockFetch }
+    );
+    assert.equal(route.fallback, false);
+    assert.equal(route.source, 'osrm');
+    assert.equal(route.distanceKm, 2.5);
+    assert.equal(route.durationMin, 9);
+    assert.deepEqual(route.coordinates[0], [35.7138, 139.7773]);
+    assert.deepEqual(route.coordinates[2], [35.7148, 139.7967]);
+
+    const failed = await fetchOsrmRoute(
+      [
+        { lat: 35.7138, lng: 139.7773 },
+        { lat: 35.7148, lng: 139.7967 },
+      ],
+      { fetchImpl: async () => ({ ok: false }) }
+    );
+    assert.equal(failed.fallback, true);
+    assert.equal(failed.coordinates, null);
+  });
+});
