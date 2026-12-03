@@ -1206,7 +1206,10 @@ function bindEvents() {
   el.btnCancelMapPick.addEventListener('click', clearMapPickMode);
   el.btnFitMap.addEventListener('click', () => mapCtrl.fitBounds({ includeAirport: false }));
   if (el.mapStyleSelect) {
-    const savedStyle = localStorage.getItem(STORAGE_MAP_STYLE_KEY) || 'voyager';
+    const validStyles = ['osm', 'gsi_pale', 'gsi', 'gsi_photo'];
+    const rawSaved = localStorage.getItem(STORAGE_MAP_STYLE_KEY);
+    const savedStyle = validStyles.includes(rawSaved) ? rawSaved : 'osm';
+    localStorage.setItem(STORAGE_MAP_STYLE_KEY, savedStyle);
     el.mapStyleSelect.value = savedStyle;
     mapCtrl.setTileStyle(savedStyle);
     el.mapStyleSelect.addEventListener('change', (e) => {

@@ -1,24 +1,24 @@
 import { NARITA_AIRPORT } from '/optimizer.js';
 
 const TILE_PROVIDERS = {
-  voyager: {
-    url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; OpenStreetMap &copy; CARTO',
-    maxZoom: 19,
-  },
   osm: {
     url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
     attribution: '&copy; OpenStreetMap contributors',
     maxZoom: 19,
+  },
+  gsi_pale: {
+    url: 'https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png',
+    attribution: '&copy; 國土地理院 (GSI Japan)',
+    maxZoom: 18,
   },
   gsi: {
     url: 'https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png',
     attribution: '&copy; 國土地理院 (GSI Japan)',
     maxZoom: 18,
   },
-  satellite: {
-    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{x}/{y}',
-    attribution: '&copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics',
+  gsi_photo: {
+    url: 'https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg',
+    attribution: '&copy; 國土地理院 (GSI Japan)',
     maxZoom: 18,
   },
 };
@@ -41,7 +41,7 @@ export function createMapController({ containerEl, onSelectPlace, onPickLocation
   let map = null;
   let overlayLayer = null;
   let currentTileLayer = null;
-  let currentStyleKey = 'voyager';
+  let currentStyleKey = 'osm';
   let pickMarker = null;
   let pickMode = null; // 'place' | 'hotel' | null
   let markerById = new Map();
@@ -55,7 +55,7 @@ export function createMapController({ containerEl, onSelectPlace, onPickLocation
   function mountTileLayer(styleKey) {
     if (!hasLeaflet || !map) return;
     const L = window.L;
-    const key = TILE_PROVIDERS[styleKey] ? styleKey : 'voyager';
+    const key = TILE_PROVIDERS[styleKey] ? styleKey : 'osm';
     currentStyleKey = key;
     const cfg = TILE_PROVIDERS[key];
 
@@ -72,7 +72,7 @@ export function createMapController({ containerEl, onSelectPlace, onPickLocation
     layer.on('tileerror', () => {
       if (switchedOnError) return;
       switchedOnError = true;
-      const fallbackKey = key === 'osm' ? 'gsi' : 'osm';
+      const fallbackKey = key === 'osm' ? 'gsi_pale' : 'osm';
       if (currentTileLayer === layer) {
         mountTileLayer(fallbackKey);
       }
@@ -90,7 +90,7 @@ export function createMapController({ containerEl, onSelectPlace, onPickLocation
       zoomControl: true,
     });
 
-    mountTileLayer('voyager');
+    mountTileLayer('osm');
     overlayLayer = L.layerGroup().addTo(map);
 
     map.on('click', (e) => {
