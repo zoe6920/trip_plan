@@ -374,6 +374,82 @@ describe('Google Maps URL & Input Parser', () => {
     assert.equal(parsed.lat, 35.65858);
     assert.equal(parsed.lng, 139.745433);
   });
+
+  it('does not mistake adjacent numbers in place names (e.g. "reload 1 5 APFR TOKYO") for coordinates', async () => {
+    const targetUrl =
+      'https://www.google.com/maps/place/%E6%97%A5%E6%9C%AC%E3%80%92155-0031+Tokyo,+Setagaya+City,+Kitazawa,+3+Chome%E2%88%9219%E2%88%9220+reload+1+5+APFR+TOKYO/data=!4m2!3m1!1s0x6018f39955ecf66f:0x82925dd7199baa87';
+
+    let fetchedGooglePlacePage = false;
+    const mockFetch = async (url) => {
+      const s = String(url);
+      if (s.startsWith('https://maps.app.goo.gl/')) {
+        return {
+          status: 302,
+          headers: new Headers({ location: targetUrl }),
+          url,
+        };
+      }
+      if (s.includes('google.com/maps/place')) {
+        fetchedGooglePlacePage = true;
+        throw new Error('Should stop redirecting once /maps/place name is extracted');
+      }
+      if (s.startsWith('https://photon.komoot.io/api/')) {
+        return {
+          ok: true,
+          json: async () => ({
+            features: [
+              {
+                geometry: { coordinates: [139.6697, 35.6641] },
+                properties: { name: 'reload / APFR TOKYO', district: '北沢', city: '世田谷区' },
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: false };
+    };
+
+    const parsed = await parseGoogleMapsInput('https://maps.app.goo.gl/awj5gKrqQbSKiDmH9', {
+      fetchImpl: mockFetch,
+    });
+    assert.equal(fetchedGooglePlacePage, false);
+    assert.equal(parsed.name, 'reload 1 5 APFR TOKYO');
+    assert.equal(parsed.lat, 35.6641);
+    assert.equal(parsed.lng, 139.6697);
+
+    const queryParsed = await parseGoogleMapsInput('https://maps.google.com/?q=reload+1+5+APFR+TOKYO', {
+      fetchImpl: mockFetch,
+    });
+    assert.equal(queryParsed.name, 'reload 1 5 APFR TOKYO');
+    assert.equal(queryParsed.lat, 35.6641);
+    assert.equal(queryParsed.lng, 139.6697);
+  });
+
+  it('still parses ?q=loc:lat,lng and ?q=lat,lng+(Label) query formats accurately', async () => {
+    const locParsed = await parseGoogleMapsInput('https://maps.google.com/?q=loc:35.7148,139.7967', {
+      fetchImpl: async (url) => {
+        if (String(url).startsWith('https://photon.komoot.io/reverse')) {
+          return {
+            ok: true,
+            json: async () => ({
+              features: [{ properties: { name: '淺草寺', district: '浅草', city: '台東区' } }],
+            }),
+          };
+        }
+        return { ok: false };
+      },
+    });
+    assert.equal(locParsed.lat, 35.7148);
+    assert.equal(locParsed.lng, 139.7967);
+    assert.equal(locParsed.name, '淺草寺');
+
+    const labelParsed = await parseGoogleMapsInput(
+      'https://maps.google.com/?q=35.7148,139.7967+(%E6%B7%BA%E8%8D%89%E5%AF%BA)'
+    );
+    assert.equal(labelParsed.lat, 35.7148);
+    assert.equal(labelParsed.lng, 139.7967);
+    assert.equal(labelParsed.name, '淺草寺');
+  });
 });
 
 describe('HTTP Collaborative API End-to-End', () => {
