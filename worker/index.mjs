@@ -35,9 +35,30 @@ function createDefaultRoom(roomId) {
     schedule: { ...DEFAULT_SCHEDULE },
     members: [],
     places: [],
+    dayOrders: {},
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
+}
+
+function normalizeDayOrdersMap(raw) {
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {};
+}
+
+function prunePlaceFromDayOrders(room, placeId, keepDay = null) {
+  const targetId = String(placeId ?? '');
+  const dayOrders = normalizeDayOrdersMap(room.dayOrders);
+  for (const key of Object.keys(dayOrders)) {
+    if (keepDay !== null && Number(key) === Number(keepDay)) continue;
+    const list = Array.isArray(dayOrders[key]) ? dayOrders[key] : [];
+    const filtered = list.filter((id) => String(id) !== targetId);
+    if (filtered.length >= 2) {
+      dayOrders[key] = filtered;
+    } else {
+      delete dayOrders[key];
+    }
+  }
+  room.dayOrders = dayOrders;
 }
 
 function jsonResponse(payload, status = 200) {
@@ -89,6 +110,7 @@ export class TripRoomDO extends DurableObject {
           schedule: { ...DEFAULT_SCHEDULE, ...(parsed.schedule || {}) },
           members: Array.isArray(parsed.members) ? parsed.members : [],
           places: Array.isArray(parsed.places) ? parsed.places : [],
+          dayOrders: normalizeDayOrdersMap(parsed.dayOrders),
         };
       } catch {
         // Fall through to recreate default room if corrupted
@@ -328,6 +350,7 @@ export class TripRoomDO extends DurableObject {
       return { status: 404, body: { error: '找不到此地點' } };
     }
 
+    const prevPinnedDay = room.places[idx].pinnedDay || null;
     const place = { ...room.places[idx] };
     if (typeof body.name === 'string' && body.name.trim()) {
       place.name = body.name.trim().slice(0, 120);
@@ -341,6 +364,9 @@ export class TripRoomDO extends DurableObject {
     if (body.pinnedDay !== undefined) {
       const pDay = body.pinnedDay === null || body.pinnedDay === '' ? null : Number(body.pinnedDay);
       place.pinnedDay = pDay >= 1 && pDay <= 5 ? pDay : null;
+      if (place.pinnedDay !== prevPinnedDay) {
+        prunePlaceFromDayOrders(room, placeId, place.pinnedDay);
+      }
     }
     if (typeof body.notes === 'string') {
       place.notes = body.notes.trim().slice(0, 300);
@@ -381,12 +407,76 @@ export class TripRoomDO extends DurableObject {
     }
 
     const [removed] = room.places.splice(idx, 1);
+    prunePlaceFromDayOrders(room, placeId);
     this._saveRoom(room);
 
     const payload = this._buildRoomPayload(room, {
       actor: String(actor || '同伴').trim(),
       action: 'place_removed',
       placeName: removed.name,
+    });
+    this._broadcast('trip_updated', payload);
+    return { status: 200, body: payload };
+  }
+
+  async reorderDay(roomId, dayNumRaw, body = {}) {
+    const dayNum = Number(dayNumRaw);
+    if (!Number.isInteger(dayNum) || dayNum < 1 || dayNum > 5) {
+      return { status: 400, body: { error: '無效的天數（需為 Day 1 – Day 5）' } };
+    }
+
+    const room = this._getOrCreateRoom(roomId);
+    room.dayOrders = normalizeDayOrdersMap(room.dayOrders);
+    const actor = String(body.updatedBy || '同伴').trim().slice(0, 40) || '同伴';
+
+    if (body.reset === true || body.orderedIds === null) {
+      delete room.dayOrders[String(dayNum)];
+      this._saveRoom(room);
+      const payload = this._buildRoomPayload(room, {
+        actor,
+        action: 'day_order_reset',
+        day: dayNum,
+      });
+      this._broadcast('trip_updated', payload);
+      return { status: 200, body: payload };
+    }
+
+    const placeMap = new Map(room.places.map((p, idx) => [String(p.id), idx]));
+    const rawIds = Array.isArray(body.orderedIds) ? body.orderedIds : [];
+    const seen = new Set();
+    const validIds = [];
+    for (const rawId of rawIds) {
+      const id = String(rawId ?? '').trim();
+      if (id && placeMap.has(id) && !seen.has(id)) {
+        seen.add(id);
+        validIds.push(id);
+      }
+    }
+
+    if (validIds.length === 0) {
+      return { status: 400, body: { error: '請提供至少 1 個有效的景點 ID' } };
+    }
+
+    for (const id of validIds) {
+      const pIdx = placeMap.get(id);
+      if (pIdx !== undefined) {
+        room.places[pIdx] = { ...room.places[pIdx], pinnedDay: dayNum };
+      }
+      prunePlaceFromDayOrders(room, id, dayNum);
+    }
+
+    if (validIds.length >= 2) {
+      room.dayOrders[String(dayNum)] = validIds;
+    } else {
+      delete room.dayOrders[String(dayNum)];
+    }
+
+    this._saveRoom(room);
+    const payload = this._buildRoomPayload(room, {
+      actor,
+      action: 'day_reordered',
+      day: dayNum,
+      highlightPlaceId: body.highlightPlaceId || validIds[0],
     });
     this._broadcast('trip_updated', payload);
     return { status: 200, body: payload };
@@ -613,6 +703,18 @@ export default {
             return jsonResponse({ error: err.message }, 400);
           }
           const res = await stub.addPlace(roomId, body);
+          return jsonResponse(res.body, res.status);
+        }
+
+        const dayOrderMatch = subPath.match(/^\/days\/(\d+)\/order$/);
+        if (dayOrderMatch && method === 'PUT') {
+          let body;
+          try {
+            body = await readJsonBody(request);
+          } catch (err) {
+            return jsonResponse({ error: err.message }, 400);
+          }
+          const res = await stub.reorderDay(roomId, Number(dayOrderMatch[1]), body);
           return jsonResponse(res.body, res.status);
         }
 

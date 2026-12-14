@@ -57,6 +57,7 @@ const state = {
   stagedPlace: null,
   quickExpanded: true,
   pickMode: null,
+  isReordering: false,
   realtimeMode: 'sse',
   eventSource: null,
   ws: null,
@@ -373,13 +374,14 @@ function getMemberMeta(name) {
   return (state.room?.members || []).find((m) => m.name === name) || { emoji: '🧳', color: '#57534E' };
 }
 
-function renderPlaceCard(item, dayColor) {
+function renderPlaceCard(item, dayColor, { dayNum = null, stopIndex = -1, totalStops = 0 } = {}) {
   const memberMeta = getMemberMeta(item.addedBy);
   const votes = Array.isArray(item.votes) ? item.votes : [];
   const myName = state.currentUser?.name;
   const hasVoted = Boolean(myName && votes.includes(myName));
   const isActive = state.activePlaceId === item.id;
   const isHighlight = state.highlightPlaceId === item.id;
+  const canReorder = dayNum !== null && totalStops > 1;
 
   const durationOptions = [30, 45, 60, 75, 90, 120, 150, 180, 240, 360, 480]
     .map(
@@ -417,11 +419,14 @@ function renderPlaceCard(item, dayColor) {
     .join('');
 
   return `
-    <div class="place-card ${isActive ? 'active' : ''} ${isHighlight ? 'highlight' : ''}" data-place-id="${escapeHtml(
-    item.id
-  )}">
+    <div
+      class="place-card ${canReorder ? 'is-draggable' : ''} ${isActive ? 'active' : ''} ${isHighlight ? 'highlight' : ''}"
+      data-place-id="${escapeHtml(item.id)}"
+      ${canReorder ? `draggable="true" data-day="${dayNum}" data-stop-index="${stopIndex}"` : ''}
+    >
       <div class="place-card-top">
         <div class="place-card-main">
+          ${canReorder ? '<span class="drag-handle" title="按住拖曳調整順序" aria-label="拖曳調整順序">⋮⋮</span>' : ''}
           <span class="order-badge" style="background:${dayColor}">${item.orderInDay || '•'}</span>
           <div class="place-title-block">
             <div class="place-name">${escapeHtml(item.name)}</div>
@@ -473,7 +478,7 @@ function renderPlaceCard(item, dayColor) {
 
       ${item.notes ? `<div class="place-notes">📝 ${escapeHtml(item.notes)}</div>` : ''}
 
-      <div class="place-card-controls" onclick="event.stopPropagation()">
+      <div class="place-card-controls">
         <div class="place-inline-selects">
           <select class="inline-select" data-field="durationMin" data-place-id="${escapeHtml(item.id)}">
             ${durationOptions}
@@ -485,6 +490,30 @@ function renderPlaceCard(item, dayColor) {
             ${pinOptions}
           </select>
         </div>
+        ${
+          canReorder
+            ? `<div class="place-reorder-controls">
+                <button
+                  class="reorder-btn"
+                  type="button"
+                  data-action="move-up"
+                  data-day="${dayNum}"
+                  data-place-id="${escapeHtml(item.id)}"
+                  title="往前移一站"
+                  ${stopIndex <= 0 ? 'disabled' : ''}
+                >↑ 上移</button>
+                <button
+                  class="reorder-btn"
+                  type="button"
+                  data-action="move-down"
+                  data-day="${dayNum}"
+                  data-place-id="${escapeHtml(item.id)}"
+                  title="往後移一站"
+                  ${stopIndex >= totalStops - 1 ? 'disabled' : ''}
+                >↓ 下移</button>
+              </div>`
+            : ''
+        }
       </div>
     </div>
   `;
@@ -535,12 +564,16 @@ function renderTimeline() {
             `;
           }
 
-          return renderPlaceCard(item, day.color);
+          return renderPlaceCard(item, day.color, {
+            dayNum: day.day,
+            stopIndex: item.orderInDay - 1,
+            totalStops: day.stops.length,
+          });
         })
         .join('');
 
       return `
-        <article class="day-card">
+        <article class="day-card" data-day="${day.day}">
           <header class="day-card-header">
             <div class="day-header-left">
               <span class="day-pill" style="background:${day.color}">Day ${day.day}</span>
@@ -553,17 +586,27 @@ function renderTimeline() {
                 </div>
               </div>
             </div>
-            <a
-              class="btn btn-ghost btn-xs"
-              href="${escapeHtml(safeHttpUrl(day.googleMapsRouteUrl))}"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              🗺️ 在 Google Maps 開啟本日路線
-            </a>
+            <div class="day-header-actions">
+              ${
+                day.isManualOrder
+                  ? `<span class="manual-order-badge">✋ 手動順序</span>
+                     <button class="btn btn-ghost btn-xs" type="button" data-action="reset-day-order" data-day="${day.day}">
+                       ✨ 恢復自動排序
+                     </button>`
+                  : ''
+              }
+              <a
+                class="btn btn-ghost btn-xs"
+                href="${escapeHtml(safeHttpUrl(day.googleMapsRouteUrl))}"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                🗺️ 在 Google Maps 開啟本日路線
+              </a>
+            </div>
           </header>
           ${warningsHtml}
-          <div class="day-timeline-list">
+          <div class="day-timeline-list" data-day="${day.day}">
             ${timelineHtml}
           </div>
         </article>
@@ -676,6 +719,98 @@ async function updateHotel({ name, lat, lng, googleMapsUrl }) {
   el.hotelModal.classList.add('hidden');
   renderAll({ fitMap: true });
   showToast(`已將 Check-in 飯店設為「${name}」，交通時間已重新最佳化！`, 'success');
+}
+
+function arraysEqual(a, b) {
+  return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+function computeReorderedIds(currentIds, dragId, targetId, position) {
+  if (!dragId || !targetId || dragId === targetId) return [...currentIds];
+  const next = currentIds.filter((id) => id !== dragId);
+  const targetIdx = next.indexOf(targetId);
+  if (targetIdx < 0) return [...currentIds];
+  const insertIdx = position === 'after' ? targetIdx + 1 : targetIdx;
+  next.splice(insertIdx, 0, dragId);
+  return next;
+}
+
+function resolveDropPosition(listEl, clientY, dragPlaceId) {
+  const candidates = [...listEl.querySelectorAll('.place-card.is-draggable')].filter(
+    (card) => card.dataset.placeId !== dragPlaceId
+  );
+  if (candidates.length === 0) return null;
+
+  let chosen = null;
+  let bestDist = Infinity;
+  for (const card of candidates) {
+    const rect = card.getBoundingClientRect();
+    const dist =
+      clientY < rect.top ? rect.top - clientY : clientY > rect.bottom ? clientY - rect.bottom : 0;
+    if (dist < bestDist) {
+      bestDist = dist;
+      chosen = { card, rect };
+    }
+  }
+  if (!chosen) return null;
+  return {
+    card: chosen.card,
+    placeId: chosen.card.dataset.placeId,
+    position: clientY < chosen.rect.top + chosen.rect.height / 2 ? 'before' : 'after',
+  };
+}
+
+async function reorderDayStops(dayNum, orderedIds, highlightPlaceId = null) {
+  if (state.isReordering) return;
+  state.isReordering = true;
+  try {
+    const data = await apiJson(
+      `/api/rooms/${encodeURIComponent(roomId)}/days/${encodeURIComponent(dayNum)}/order`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          orderedIds,
+          highlightPlaceId,
+          updatedBy: state.currentUser?.name || '旅伴',
+        }),
+      }
+    );
+    state.room = data.room;
+    state.itinerary = data.itinerary;
+    state.highlightPlaceId = highlightPlaceId || null;
+    renderAll({ fitMap: false });
+    showToast(`已調整 Day ${dayNum} 順序，已重新計算時間與交通`, 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    state.isReordering = false;
+  }
+}
+
+async function resetDayOrder(dayNum) {
+  if (state.isReordering) return;
+  state.isReordering = true;
+  try {
+    const data = await apiJson(
+      `/api/rooms/${encodeURIComponent(roomId)}/days/${encodeURIComponent(dayNum)}/order`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          reset: true,
+          updatedBy: state.currentUser?.name || '旅伴',
+        }),
+      }
+    );
+    state.room = data.room;
+    state.itinerary = data.itinerary;
+    state.highlightPlaceId = null;
+    renderAll({ fitMap: false });
+    showToast(`Day ${dayNum} 已恢復自動最佳排序`, 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    state.isReordering = false;
+  }
 }
 
 async function resolveInputAndStage(rawText) {
@@ -814,6 +949,10 @@ function handleTripUpdated(data) {
       showToast(`🏨 ${data.actor} 更新飯店為「${data.placeName}」，已重算路線`);
     } else if (data.action === 'member_joined') {
       showToast(`👋 ${data.actor} 加入了行程規劃！`);
+    } else if (data.action === 'day_reordered') {
+      showToast(`🔀 ${data.actor} 調整了 Day ${data.day} 的行程順序`);
+    } else if (data.action === 'day_order_reset') {
+      showToast(`✨ ${data.actor} 將 Day ${data.day} 恢復為自動最佳排序`);
     } else if (data.action === 'place_updated' || data.action === 'settings_updated') {
       showToast(`🔄 ${data.actor} 更新了行程，已重新最佳化順序`);
     }
@@ -1424,8 +1563,32 @@ function bindEvents() {
       return;
     }
 
+    const moveBtn = e.target.closest('[data-action="move-up"], [data-action="move-down"]');
+    if (moveBtn) {
+      e.stopPropagation();
+      const dayNum = Number(moveBtn.dataset.day);
+      const placeId = moveBtn.dataset.placeId;
+      const dayObj = state.itinerary?.days?.find((d) => d.day === dayNum);
+      if (!dayObj) return;
+      const ids = dayObj.stops.map((s) => s.id);
+      const idx = ids.indexOf(placeId);
+      const targetIdx = moveBtn.dataset.action === 'move-up' ? idx - 1 : idx + 1;
+      if (idx < 0 || targetIdx < 0 || targetIdx >= ids.length) return;
+      const nextIds = [...ids];
+      [nextIds[idx], nextIds[targetIdx]] = [nextIds[targetIdx], nextIds[idx]];
+      await reorderDayStops(dayNum, nextIds, placeId);
+      return;
+    }
+
+    const resetOrderBtn = e.target.closest('[data-action="reset-day-order"]');
+    if (resetOrderBtn) {
+      e.stopPropagation();
+      await resetDayOrder(Number(resetOrderBtn.dataset.day));
+      return;
+    }
+
     const card = e.target.closest('.place-card');
-    if (card && !e.target.closest('select, button, a')) {
+    if (card && !e.target.closest('select, button, a, .drag-handle, .place-card-controls')) {
       const placeId = card.dataset.placeId;
       state.activePlaceId = placeId;
       renderTimeline();
@@ -1470,6 +1633,171 @@ function bindEvents() {
   el.timelineContainer.addEventListener('change', handleTimelineChange);
   el.unscheduledContainer.addEventListener('click', handleTimelineClick);
   el.unscheduledContainer.addEventListener('change', handleTimelineChange);
+
+  // Desktop HTML5 drag-and-drop & mobile touch-handle drag for intra-day reordering
+  let dragState = null;
+  let dropTarget = null;
+  let lastMouseDownTarget = null;
+  let touchDrag = null;
+
+  const clearDragIndicators = () => {
+    el.timelineContainer
+      .querySelectorAll('.place-card.drag-over-before, .place-card.drag-over-after, .place-card.dragging')
+      .forEach((node) => {
+        node.classList.remove('drag-over-before', 'drag-over-after', 'dragging');
+      });
+  };
+
+  const clearDropTargetIndicators = () => {
+    el.timelineContainer
+      .querySelectorAll('.place-card.drag-over-before, .place-card.drag-over-after')
+      .forEach((node) => {
+        node.classList.remove('drag-over-before', 'drag-over-after');
+      });
+  };
+
+  const cleanupDragState = () => {
+    dragState = null;
+    dropTarget = null;
+    lastMouseDownTarget = null;
+    clearDragIndicators();
+  };
+
+  el.timelineContainer.addEventListener('mousedown', (e) => {
+    lastMouseDownTarget = e.target;
+  });
+
+  document.addEventListener('mouseup', () => {
+    lastMouseDownTarget = null;
+  });
+
+  el.timelineContainer.addEventListener('dragstart', (e) => {
+    const card = e.target.closest('.place-card.is-draggable');
+    if (!card) return;
+    if (lastMouseDownTarget && lastMouseDownTarget.closest('select, button, a, input, textarea')) {
+      e.preventDefault();
+      return;
+    }
+    const listEl = card.closest('.day-timeline-list');
+    if (!listEl) return;
+    dragState = {
+      placeId: card.dataset.placeId,
+      dayNum: Number(card.dataset.day),
+      listEl,
+    };
+    dropTarget = null;
+    card.classList.add('dragging');
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', dragState.placeId);
+    }
+  });
+
+  el.timelineContainer.addEventListener('dragover', (e) => {
+    if (!dragState) return;
+    const listEl = e.target.closest('.day-timeline-list');
+    if (!listEl || Number(listEl.dataset.day) !== dragState.dayNum) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    const resolved = resolveDropPosition(listEl, e.clientY, dragState.placeId);
+    clearDropTargetIndicators();
+    if (resolved) {
+      resolved.card.classList.add(resolved.position === 'before' ? 'drag-over-before' : 'drag-over-after');
+      dropTarget = resolved;
+    } else {
+      dropTarget = null;
+    }
+  });
+
+  el.timelineContainer.addEventListener('drop', async (e) => {
+    if (!dragState) return;
+    const activeDrag = dragState;
+    const listEl = e.target.closest('.day-timeline-list') || activeDrag.listEl;
+    if (!listEl || Number(listEl.dataset.day) !== activeDrag.dayNum) {
+      cleanupDragState();
+      return;
+    }
+    e.preventDefault();
+    const resolved =
+      (e.clientY > 0 ? resolveDropPosition(listEl, e.clientY, activeDrag.placeId) : null) ||
+      dropTarget ||
+      resolveDropPosition(listEl, e.clientY, activeDrag.placeId);
+    cleanupDragState();
+    if (!resolved) return;
+
+    const dayObj = state.itinerary?.days?.find((d) => d.day === activeDrag.dayNum);
+    if (!dayObj) return;
+    const currentIds = dayObj.stops.map((s) => s.id);
+    const nextIds = computeReorderedIds(currentIds, activeDrag.placeId, resolved.placeId, resolved.position);
+    if (!arraysEqual(currentIds, nextIds)) {
+      await reorderDayStops(activeDrag.dayNum, nextIds, activeDrag.placeId);
+    }
+  });
+
+  el.timelineContainer.addEventListener('dragend', cleanupDragState);
+
+  el.timelineContainer.addEventListener(
+    'touchstart',
+    (e) => {
+      const handle = e.target.closest('.drag-handle');
+      if (!handle || e.touches.length !== 1) return;
+      const card = handle.closest('.place-card.is-draggable');
+      const listEl = card?.closest('.day-timeline-list');
+      if (!card || !listEl) return;
+      touchDrag = {
+        placeId: card.dataset.placeId,
+        dayNum: Number(card.dataset.day),
+        listEl,
+        card,
+        target: null,
+      };
+      card.classList.add('dragging');
+    },
+    { passive: true }
+  );
+
+  el.timelineContainer.addEventListener(
+    'touchmove',
+    (e) => {
+      if (!touchDrag || e.touches.length !== 1) return;
+      e.preventDefault();
+      const touch = e.touches[0];
+      const resolved = resolveDropPosition(touchDrag.listEl, touch.clientY, touchDrag.placeId);
+      clearDropTargetIndicators();
+      if (resolved) {
+        resolved.card.classList.add(resolved.position === 'before' ? 'drag-over-before' : 'drag-over-after');
+        touchDrag.target = resolved;
+      } else {
+        touchDrag.target = null;
+      }
+    },
+    { passive: false }
+  );
+
+  const handleTouchFinish = async (e) => {
+    if (!touchDrag) return;
+    const activeTouch = touchDrag;
+    touchDrag = null;
+    clearDropTargetIndicators();
+    activeTouch.card.classList.remove('dragging');
+    if (e.type === 'touchcancel' || !activeTouch.target) return;
+
+    const dayObj = state.itinerary?.days?.find((d) => d.day === activeTouch.dayNum);
+    if (!dayObj) return;
+    const currentIds = dayObj.stops.map((s) => s.id);
+    const nextIds = computeReorderedIds(
+      currentIds,
+      activeTouch.placeId,
+      activeTouch.target.placeId,
+      activeTouch.target.position
+    );
+    if (!arraysEqual(currentIds, nextIds)) {
+      await reorderDayStops(activeTouch.dayNum, nextIds, activeTouch.placeId);
+    }
+  };
+
+  el.timelineContainer.addEventListener('touchend', handleTouchFinish);
+  el.timelineContainer.addEventListener('touchcancel', handleTouchFinish);
 
   // Mobile tabs
   el.tabMobileList.addEventListener('click', () => switchMobileView('list'));

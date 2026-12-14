@@ -436,9 +436,78 @@ function getStopDayFeasibility(dayNum, stop, evalResult, win) {
   return evalResult.endTimeMin <= win.endMin;
 }
 
+function normalizeDayOrders(rawDayOrders) {
+  const result = {};
+  if (!rawDayOrders || typeof rawDayOrders !== 'object' || Array.isArray(rawDayOrders)) {
+    return result;
+  }
+  for (let d = 1; d <= 5; d += 1) {
+    const rawList = rawDayOrders[d] ?? rawDayOrders[String(d)];
+    if (!Array.isArray(rawList)) continue;
+    const seen = new Set();
+    const cleaned = [];
+    for (const item of rawList) {
+      const id = String(item ?? '').trim();
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        cleaned.push(id);
+      }
+    }
+    if (cleaned.length >= 2) {
+      result[d] = cleaned;
+    }
+  }
+  return result;
+}
+
+function orderDayStops(stops, dayNum, dayOrders, startAnchor, endAnchor, startTimeMin, { endAirportLeg = false } = {}) {
+  const manualIds = dayOrders?.[dayNum];
+  if (!manualIds || manualIds.length < 2 || !stops || stops.length <= 1) {
+    return optimizeDayOrder(stops, startAnchor, endAnchor, startTimeMin, { endAirportLeg });
+  }
+
+  const byId = new Map(stops.map((s) => [String(s.id), s]));
+  const lockedIds = new Set();
+  const lockedStops = [];
+  for (const id of manualIds) {
+    const s = byId.get(id);
+    if (s && !lockedIds.has(id)) {
+      lockedStops.push(s);
+      lockedIds.add(id);
+    }
+  }
+
+  if (lockedStops.length < 2) {
+    return optimizeDayOrder(stops, startAnchor, endAnchor, startTimeMin, { endAirportLeg });
+  }
+
+  const freeStops = stops.filter((s) => !lockedIds.has(String(s.id)));
+  if (freeStops.length === 0) {
+    return evaluateSequence(lockedStops, startAnchor, endAnchor, startTimeMin, { endAirportLeg });
+  }
+
+  // Keep manually ordered stops in exact relative order and insert new unpinned stops at best cost position
+  let sequence = [...lockedStops];
+  for (const freeStop of freeStops) {
+    let bestSeq = null;
+    let bestCost = Infinity;
+    for (let pos = 0; pos <= sequence.length; pos += 1) {
+      const candidate = [...sequence.slice(0, pos), freeStop, ...sequence.slice(pos)];
+      const ev = evaluateSequence(candidate, startAnchor, endAnchor, startTimeMin, { endAirportLeg });
+      if (ev.cost < bestCost) {
+        bestCost = ev.cost;
+        bestSeq = candidate;
+      }
+    }
+    sequence = bestSeq || [...sequence, freeStop];
+  }
+
+  return evaluateSequence(sequence, startAnchor, endAnchor, startTimeMin, { endAirportLeg });
+}
+
 /**
  * Optimize a full 5-day Tokyo itinerary for a trip object:
- * { hotel, schedule, places }.
+ * { hotel, schedule, places, dayOrders }.
  */
 export function optimizeItinerary(trip = {}) {
   const hotel = trip.hotel && Number.isFinite(trip.hotel.lat) && Number.isFinite(trip.hotel.lng)
@@ -447,6 +516,7 @@ export function optimizeItinerary(trip = {}) {
 
   const ctx = buildDayWindows(hotel, trip.schedule);
   const { windows } = ctx;
+  const dayOrders = normalizeDayOrders(trip.dayOrders);
 
   const rawPlaces = Array.isArray(trip.places) ? trip.places : [];
   const normalizedPlaces = rawPlaces
@@ -486,7 +556,7 @@ export function optimizeItinerary(trip = {}) {
   const dayEvals = {};
   for (let d = 1; d <= 5; d += 1) {
     const w = windows[d];
-    dayEvals[d] = optimizeDayOrder(dayBuckets[d], w.startAnchor, w.endAnchor, w.startMin, {
+    dayEvals[d] = orderDayStops(dayBuckets[d], d, dayOrders, w.startAnchor, w.endAnchor, w.startMin, {
       endAirportLeg: w.endAirportLeg,
     });
   }
@@ -509,7 +579,7 @@ function dayComfortLoadPenalty(busyMin) {
       if (d === 1 && place.timePref === 'morning') continue;
 
       const candidateStops = [...dayBuckets[d], place];
-      const candEval = optimizeDayOrder(candidateStops, w.startAnchor, w.endAnchor, w.startMin, {
+      const candEval = orderDayStops(candidateStops, d, dayOrders, w.startAnchor, w.endAnchor, w.startMin, {
         endAirportLeg: w.endAirportLeg,
       });
 
@@ -569,10 +639,10 @@ function dayComfortLoadPenalty(busyMin) {
           const newB1 = dayBuckets[d1].filter((_, idx) => idx !== i);
           const newB2 = [...dayBuckets[d2], stop];
 
-          const ev1 = optimizeDayOrder(newB1, w1.startAnchor, w1.endAnchor, w1.startMin, {
+          const ev1 = orderDayStops(newB1, d1, dayOrders, w1.startAnchor, w1.endAnchor, w1.startMin, {
             endAirportLeg: w1.endAirportLeg,
           });
-          const ev2 = optimizeDayOrder(newB2, w2.startAnchor, w2.endAnchor, w2.startMin, {
+          const ev2 = orderDayStops(newB2, d2, dayOrders, w2.startAnchor, w2.endAnchor, w2.startMin, {
             endAirportLeg: w2.endAirportLeg,
           });
 
@@ -622,10 +692,10 @@ function dayComfortLoadPenalty(busyMin) {
             newB1[i] = s2;
             newB2[j] = s1;
 
-            const ev1 = optimizeDayOrder(newB1, w1.startAnchor, w1.endAnchor, w1.startMin, {
+            const ev1 = orderDayStops(newB1, d1, dayOrders, w1.startAnchor, w1.endAnchor, w1.startMin, {
               endAirportLeg: w1.endAirportLeg,
             });
-            const ev2 = optimizeDayOrder(newB2, w2.startAnchor, w2.endAnchor, w2.startMin, {
+            const ev2 = orderDayStops(newB2, d2, dayOrders, w2.startAnchor, w2.endAnchor, w2.startMin, {
               endAirportLeg: w2.endAirportLeg,
             });
 
@@ -663,7 +733,7 @@ function dayComfortLoadPenalty(busyMin) {
   const days = DAY_META.map((meta) => {
     const d = meta.day;
     const w = windows[d];
-    const ev = optimizeDayOrder(dayBuckets[d], w.startAnchor, w.endAnchor, w.startMin, {
+    const ev = orderDayStops(dayBuckets[d], d, dayOrders, w.startAnchor, w.endAnchor, w.startMin, {
       endAirportLeg: w.endAirportLeg,
     });
     const stops = ev.orderedStops;
@@ -982,6 +1052,10 @@ function dayComfortLoadPenalty(busyMin) {
     totalDistanceKm += dayDistanceKm;
 
     const placeStops = timeline.filter((item) => item.type === 'place');
+    const isManualOrder = Boolean(
+      dayOrders[d] &&
+      stops.filter((s) => dayOrders[d].includes(String(s.id))).length >= 2
+    );
     const dayResult = {
       ...meta,
       originCoord,
@@ -993,6 +1067,7 @@ function dayComfortLoadPenalty(busyMin) {
       totalDistanceKm: Number(dayDistanceKm.toFixed(1)),
       windowStartMin: w.startMin,
       windowEndMin: w.endMin,
+      isManualOrder,
     };
     dayResult.googleMapsRouteUrl = buildDayGoogleMapsUrl(dayResult);
     return dayResult;

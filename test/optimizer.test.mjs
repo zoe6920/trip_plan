@@ -208,6 +208,64 @@ describe('Multi-day Tokyo Route Optimizer', () => {
     assert.equal(second.summary.unscheduledCount, 1);
     assert.equal(second.unscheduled[0].id, 'd4');
   });
+
+  it('respects manual intra-day dayOrders, preserves relative order on additions, and restores optimal on reset', () => {
+    const hotel = { name: '上野飯店', lat: 35.7125, lng: 139.7768, isPlaceholder: false };
+    const places = [
+      { id: 'ueno', name: '上野恩賜公園', lat: 35.714045, lng: 139.774099, durationMin: 60, pinnedDay: 2 },
+      { id: 'shibuya', name: 'SHIBUYA SKY', lat: 35.658483, lng: 139.702218, durationMin: 120, pinnedDay: 2 },
+      { id: 'odaiba', name: '台場海濱公園', lat: 35.6298, lng: 139.775, durationMin: 90, pinnedDay: 2 },
+    ];
+
+    const auto = optimizeItinerary({ hotel, places });
+    const autoDay2 = auto.days.find((d) => d.day === 2);
+    assert.equal(autoDay2.isManualOrder, false);
+    assert.equal(autoDay2.stops[0].id, 'ueno', 'Auto order should visit nearest stop (ueno) either first or last');
+
+    // Force a deliberately zig-zag order: shibuya -> ueno -> odaiba (returns through hotel mid-day)
+    const manualSeq = ['shibuya', 'ueno', 'odaiba'];
+    const manual = optimizeItinerary({
+      hotel,
+      places,
+      dayOrders: { 2: manualSeq },
+    });
+    const manualDay2 = manual.days.find((d) => d.day === 2);
+    assert.equal(manualDay2.isManualOrder, true);
+    assert.deepEqual(manualDay2.stops.map((s) => s.id), manualSeq);
+    assert.ok(
+      manualDay2.totalTravelMin >= autoDay2.totalTravelMin,
+      `Manual zig-zag (${manualDay2.totalTravelMin}m) should be respected even when >= optimal (${autoDay2.totalTravelMin}m)`
+    );
+
+    // Arrival/departure times strictly increase in manual order, and Google Maps waypoints match manualSeq
+    assert.ok(manualDay2.stops[0].endMin < manualDay2.stops[1].startMin);
+    assert.ok(manualDay2.stops[1].endMin < manualDay2.stops[2].startMin);
+    const routeUrl = new URL(manualDay2.googleMapsRouteUrl);
+    assert.equal(
+      routeUrl.searchParams.get('waypoints'),
+      `${places[1].lat},${places[1].lng}|${places[0].lat},${places[0].lng}|${places[2].lat},${places[2].lng}`
+    );
+
+    // Adding an extra stop to the same day preserves relative order of manually locked stops
+    const withExtra = optimizeItinerary({
+      hotel,
+      places: [
+        ...places,
+        { id: 'asakusa', name: '淺草寺', lat: 35.714765, lng: 139.796655, durationMin: 90, pinnedDay: 2 },
+      ],
+      dayOrders: { 2: manualSeq },
+    });
+    const extraDay2Ids = withExtra.days.find((d) => d.day === 2).stops.map((s) => s.id);
+    assert.equal(extraDay2Ids.length, 4);
+    assert.ok(extraDay2Ids.indexOf('shibuya') < extraDay2Ids.indexOf('ueno'));
+    assert.ok(extraDay2Ids.indexOf('ueno') < extraDay2Ids.indexOf('odaiba'));
+
+    // Removing dayOrders[2] restores automatic optimal order
+    const reset = optimizeItinerary({ hotel, places, dayOrders: {} });
+    const resetDay2 = reset.days.find((d) => d.day === 2);
+    assert.equal(resetDay2.isManualOrder, false);
+    assert.deepEqual(resetDay2.stops.map((s) => s.id), autoDay2.stops.map((s) => s.id));
+  });
 });
 
 describe('Google Maps URL & Input Parser', () => {
@@ -576,7 +634,41 @@ describe('HTTP Collaborative API End-to-End', () => {
       const resolveData = resolveRes.json();
       assert.equal(resolveData.place.lat, 35.65858);
 
-      // 7. Delete place & verify persistence file exists
+      // 6b. Intra-day reorder, reset, and validation
+      const reorderRes = await invokeServer(server, 'PUT', '/api/rooms/test-trip/days/2/order', {
+        orderedIds: [p2Data.place.id, p1Data.place.id],
+        updatedBy: 'Zoe',
+      });
+      assert.equal(reorderRes.status, 200);
+      const reorderData = reorderRes.json();
+      const reorderedDay2 = reorderData.itinerary.days.find((d) => d.day === 2);
+      assert.deepEqual(reorderedDay2.stops.map((s) => s.id), [p2Data.place.id, p1Data.place.id]);
+      assert.equal(reorderedDay2.isManualOrder, true);
+      assert.deepEqual(reorderData.room.dayOrders['2'], [p2Data.place.id, p1Data.place.id]);
+
+      const resetOrderRes = await invokeServer(server, 'PUT', '/api/rooms/test-trip/days/2/order', {
+        reset: true,
+        updatedBy: 'Zoe',
+      });
+      assert.equal(resetOrderRes.status, 200);
+      const resetOrderData = resetOrderRes.json();
+      const resetDay2 = resetOrderData.itinerary.days.find((d) => d.day === 2);
+      assert.equal(resetDay2.isManualOrder, false);
+      assert.equal(resetOrderData.room.dayOrders['2'], undefined);
+
+      const invalidDayRes = await invokeServer(server, 'PUT', '/api/rooms/test-trip/days/9/order', {
+        orderedIds: [p1Data.place.id],
+      });
+      assert.equal(invalidDayRes.status, 400);
+
+      // Re-apply manual order before deleting p2 to verify pruning cleans up dayOrders
+      const reapplyRes = await invokeServer(server, 'PUT', '/api/rooms/test-trip/days/2/order', {
+        orderedIds: [p2Data.place.id, p1Data.place.id],
+        updatedBy: 'Zoe',
+      });
+      assert.equal(reapplyRes.status, 200);
+
+      // 7. Delete place & verify persistence file exists and dayOrders was pruned
       const delRes = await invokeServer(
         server,
         'DELETE',
@@ -585,6 +677,8 @@ describe('HTTP Collaborative API End-to-End', () => {
       assert.equal(delRes.status, 200);
       const delData = delRes.json();
       assert.equal(delData.itinerary.summary.scheduledCount, 1);
+      assert.equal(delData.room.dayOrders['2'], undefined);
+      assert.equal(delData.itinerary.days.find((d) => d.day === 2).isManualOrder, false);
       assert.ok(fs.existsSync(dataFile));
     } finally {
       server.close();
