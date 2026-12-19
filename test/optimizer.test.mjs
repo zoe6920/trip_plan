@@ -508,6 +508,62 @@ describe('Google Maps URL & Input Parser', () => {
     assert.equal(labelParsed.lng, 139.7967);
     assert.equal(labelParsed.name, '淺草寺');
   });
+
+  it('strips full-width floor/suite markers and glued postal/country tokens for Nominatim fallback', async () => {
+    const rawSlug =
+      'Ginza Duck Soba Kyudaime Keisuke, １階Ａ 6 Chome-12-15 Ginza, Chuo City, Tokyo 104-0061日本';
+    const split = splitGooglePlaceNameAndAddress(rawSlug);
+    assert.equal(split.displayName, 'Ginza Duck Soba Kyudaime Keisuke');
+    assert.equal(split.geocodeCandidates[0], 'Ginza 6-12-15 Chuo Tokyo');
+    for (const candidate of split.geocodeCandidates) {
+      assert.ok(!/[階Ａ日本]/.test(candidate), `Unexpected noisy token in candidate: ${candidate}`);
+    }
+    assert.ok(split.geocodeCandidates.includes('104-0061 Japan'));
+
+    const targetUrl =
+      'https://www.google.com/maps/place/Ginza+Duck+Soba+Kyudaime+Keisuke,+%EF%BC%91%E9%9A%8E%EF%BC%A1+6+Chome-12-15+Ginza,+Chuo+City,+Tokyo+104-0061%E6%97%A5%E6%9C%AC/data=!4m2!3m1!1s0x60188be7ad1ea5cb:0xc84b222964b62608!18m1!1e1?g_st=ac';
+
+    const mockFetch = async (url) => {
+      const s = String(url);
+      if (s.startsWith('https://maps.app.goo.gl/')) {
+        return {
+          status: 302,
+          headers: new Headers({ location: targetUrl }),
+          url,
+        };
+      }
+      if (s.startsWith('https://photon.komoot.io/api/')) {
+        return { ok: false, status: 429 };
+      }
+      if (s.startsWith('https://nominatim.openstreetmap.org/search')) {
+        const q = new URL(s).searchParams.get('q') || '';
+        if (/[階日本]/.test(q)) {
+          return { ok: true, json: async () => [] };
+        }
+        if (q === 'Ginza 6-12-15 Chuo Tokyo') {
+          return {
+            ok: true,
+            json: async () => [
+              {
+                lat: '35.669261',
+                lon: '139.764429',
+                display_name: '銀座六丁目, 銀座, 中央区, 東京都, 日本',
+              },
+            ],
+          };
+        }
+        return { ok: true, json: async () => [] };
+      }
+      return { ok: false, status: 404 };
+    };
+
+    const parsed = await parseGoogleMapsInput('https://maps.app.goo.gl/YWxMH3pJi1TGUzwY7?g_st=ac', {
+      fetchImpl: mockFetch,
+    });
+    assert.equal(parsed.name, 'Ginza Duck Soba Kyudaime Keisuke');
+    assert.equal(parsed.lat, 35.669261);
+    assert.equal(parsed.lng, 139.764429);
+  });
 });
 
 describe('HTTP Collaborative API End-to-End', () => {
