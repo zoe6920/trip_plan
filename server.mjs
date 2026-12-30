@@ -759,13 +759,29 @@ export function createServer({
             return sendJson(res, 400, { error: '請提供有效的 optimized_schedule 排序資料' });
           }
 
-          const applied = applyAiScheduleToRoom(room, body.optimized_schedule);
+          const applied = applyAiScheduleToRoom(room, body.optimized_schedule, body.unscheduled);
           store.saveRoom(room);
           const actor = String(body.updatedBy || '同伴').trim().slice(0, 40) || '同伴';
           const payload = buildRoomPayload(room, {
             actor,
             action: 'ai_applied',
-            optimizedSchedule: applied,
+            optimizedSchedule: applied.optimized_schedule,
+            unscheduledIds: applied.unscheduled,
+          });
+          broadcast(roomId, 'trip_updated', payload);
+          return sendJson(res, 200, payload);
+        }
+
+        // POST /api/rooms/:roomId/reset-locks
+        if (method === 'POST' && subPath === '/reset-locks') {
+          const body = await readJsonBody(req);
+          room.places = room.places.map((p) => ({ ...p, pinnedDay: null }));
+          room.dayOrders = {};
+          store.saveRoom(room);
+          const actor = String(body.updatedBy || '同伴').trim().slice(0, 40) || '同伴';
+          const payload = buildRoomPayload(room, {
+            actor,
+            action: 'locks_reset',
           });
           broadcast(roomId, 'trip_updated', payload);
           return sendJson(res, 200, payload);

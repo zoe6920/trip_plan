@@ -492,14 +492,30 @@ export class TripRoomDO extends DurableObject {
     }
 
     const room = this._getOrCreateRoom(roomId);
-    const applied = applyAiScheduleToRoom(room, body.optimized_schedule);
+    const applied = applyAiScheduleToRoom(room, body.optimized_schedule, body.unscheduled);
     this._saveRoom(room);
 
     const actor = String(body.updatedBy || '同伴').trim().slice(0, 40) || '同伴';
     const payload = this._buildRoomPayload(room, {
       actor,
       action: 'ai_applied',
-      optimizedSchedule: applied,
+      optimizedSchedule: applied.optimized_schedule,
+      unscheduledIds: applied.unscheduled,
+    });
+    this._broadcast('trip_updated', payload);
+    return { status: 200, body: payload };
+  }
+
+  async resetAllLocks(roomId, body = {}) {
+    const room = this._getOrCreateRoom(roomId);
+    room.places = room.places.map((p) => ({ ...p, pinnedDay: null }));
+    room.dayOrders = {};
+    this._saveRoom(room);
+
+    const actor = String(body.updatedBy || '同伴').trim().slice(0, 40) || '同伴';
+    const payload = this._buildRoomPayload(room, {
+      actor,
+      action: 'locks_reset',
     });
     this._broadcast('trip_updated', payload);
     return { status: 200, body: payload };
@@ -793,6 +809,17 @@ export default {
             return jsonResponse({ error: err.message }, 400);
           }
           const res = await stub.applyAiSchedule(roomId, body);
+          return jsonResponse(res.body, res.status);
+        }
+
+        if (method === 'POST' && subPath === '/reset-locks') {
+          let body;
+          try {
+            body = await readJsonBody(request);
+          } catch (err) {
+            return jsonResponse({ error: err.message }, 400);
+          }
+          const res = await stub.resetAllLocks(roomId, body);
           return jsonResponse(res.body, res.status);
         }
 

@@ -355,7 +355,7 @@ export function buildDayGoogleMapsUrl(dayPlan) {
   return url.toString();
 }
 
-function buildDayWindows(hotel, schedule) {
+export function buildDayWindows(hotel, schedule) {
   const s = { ...DEFAULT_SCHEDULE, ...(schedule || {}) };
 
   const immigrationEndMin = s.arrivalTimeMin + s.immigrationBufferMin;

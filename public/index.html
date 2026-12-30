@@ -189,12 +189,22 @@
         <!-- Summary Metrics -->
         <div id="summary-strip" class="summary-strip"></div>
 
-        <!-- Day Filter Tabs + AI Audit Button -->
+        <!-- Day Filter Tabs + Action Buttons -->
         <div class="itinerary-toolbar">
           <div id="day-tabs" class="day-tabs" role="tablist"></div>
-          <button id="btn-ai-optimize" class="btn btn-ai btn-sm" type="button">
-            ✨ AI 行程健檢 / 智慧重排
-          </button>
+          <div class="itinerary-toolbar-actions">
+            <button
+              id="btn-reset-locks"
+              class="btn btn-ghost btn-sm hidden"
+              type="button"
+              title="解除所有鎖定天數與手動順序，恢復系統自動最佳排序"
+            >
+              🔓 解除全鎖定重排
+            </button>
+            <button id="btn-ai-optimize" class="btn btn-ai btn-sm" type="button">
+              ✨ AI 行程健檢 / 智慧重排
+            </button>
+          </div>
         </div>
 
         <!-- Empty State -->

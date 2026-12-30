@@ -1122,10 +1122,100 @@ describe('AI Itinerary Audit & Smart Reorder (Gemini Hybrid)', () => {
       assert.equal(sampleRoom.places.find((p) => p.id === 'a').pinnedDay, 1);
       assert.equal(sampleRoom.places.find((p) => p.id === 'b').pinnedDay, 3);
       assert.equal(sampleRoom.places.find((p) => p.id === 'c').pinnedDay, null);
+
+      // Reset all locks clears pinnedDay and dayOrders
+      const resetLocksRes = await invokeServer(
+        serverWithKey,
+        'POST',
+        '/api/rooms/ai-room/reset-locks',
+        { updatedBy: 'Zoe' }
+      );
+      assert.equal(resetLocksRes.status, 200);
+      const resetLocksData = resetLocksRes.json();
+      assert.ok(resetLocksData.room.places.every((p) => p.pinnedDay === null));
+      assert.deepEqual(resetLocksData.room.dayOrders, {});
     } finally {
       serverWithKey.close();
       serverNoKey.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('blocks unpinned stops from Day 5 airport departure day and overflows Day 1-4 overtime into unscheduled', async () => {
+    const hotel = { name: 'Terra Hotel Ueno', lat: 35.71393, lng: 139.780936, isPlaceholder: false };
+    const places = [
+      { id: 'd5-locked', name: '上野公園早晨散步', lat: 35.714, lng: 139.774, durationMin: 30, pinnedDay: 5 },
+      { id: 'd5-unpinned-1', name: '銀座無印良品', lat: 35.6706, lng: 139.772, durationMin: 90, pinnedDay: null },
+      { id: 'd5-unpinned-2', name: '合羽橋道具街', lat: 35.7126, lng: 139.7801, durationMin: 90, pinnedDay: null },
+      { id: 'd2-1', name: '迪士尼樂園', lat: 35.6329, lng: 139.8804, durationMin: 480, pinnedDay: null },
+      { id: 'd2-2', name: '迪士尼海洋', lat: 35.6267, lng: 139.8851, durationMin: 480, pinnedDay: null },
+    ];
+    const room = { hotel, places, members: [{ name: 'Zoe' }] };
+    const mockFetch = async () => ({
+      ok: true,
+      json: async () => ({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    warnings: ['景點數較多。'],
+                    optimized_schedule: {
+                      '1': [],
+                      '2': ['d2-1', 'd2-2'],
+                      '3': [],
+                      '4': [],
+                      '5': ['d5-locked', 'd5-unpinned-1', 'd5-unpinned-2'],
+                    },
+                    unscheduled: [],
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    });
+
+    const result = await runAiOptimize(room, optimizeItinerary(room), {
+      apiKey: 'test-key',
+      fetchImpl: mockFetch,
+    });
+
+    // Day 5 keeps ONLY explicitly locked stop; unpinned stops move to unscheduled with a warning
+    assert.deepEqual(result.optimized_schedule['5'], ['d5-locked']);
+    assert.ok(result.unscheduled.includes('d5-unpinned-1'));
+    assert.ok(result.unscheduled.includes('d5-unpinned-2'));
+    assert.ok(result.warnings.some((w) => w.includes('Day 5')));
+
+    // Day 2 keeps first 480m stop and overflows second 480m stop past 21:30 (+45m grace)
+    assert.deepEqual(result.optimized_schedule['2'], ['d2-1']);
+    assert.ok(result.unscheduled.includes('d2-2'));
+
+    // applyAiScheduleToRoom unpins all unscheduled stops so they never stick to Day 5
+    const mutableRoom = {
+      hotel,
+      places: places.map((p) =>
+        p.id === 'd5-unpinned-1' ? { ...p, pinnedDay: null } : { ...p }
+      ),
+      dayOrders: { '5': ['d5-locked', 'd5-unpinned-1'] },
+    };
+    const applied = applyAiScheduleToRoom(
+      mutableRoom,
+      {
+        '1': [],
+        '2': ['d2-1', 'd2-2'],
+        '3': [],
+        '4': [],
+        '5': ['d5-locked', 'd5-unpinned-1', 'd5-unpinned-2'],
+      },
+      []
+    );
+    assert.deepEqual(applied.optimized_schedule['5'], ['d5-locked']);
+    assert.equal(mutableRoom.places.find((p) => p.id === 'd5-unpinned-1').pinnedDay, null);
+    assert.equal(mutableRoom.places.find((p) => p.id === 'd5-unpinned-2').pinnedDay, null);
+    assert.equal(mutableRoom.places.find((p) => p.id === 'd2-2').pinnedDay, null);
+    assert.equal(mutableRoom.dayOrders['5'], undefined);
   });
 });

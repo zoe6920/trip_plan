@@ -676,6 +676,13 @@ html, body {
   gap: 6px;
 }
 
+.itinerary-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
 .btn-ai {
   background: linear-gradient(135deg, #4F46E5 0%, #7C3AED 55%, #E11D48 100%);
   color: #fff;
@@ -1397,6 +1404,11 @@ html, body {
   border-radius: var(--radius-sm);
   background: var(--surface-subtle);
   border: 1px solid var(--border);
+}
+
+.ai-preview-day.ai-preview-unscheduled {
+  background: #FFFBEB;
+  border-color: #FDE68A;
 }
 
 .ai-preview-day-header {

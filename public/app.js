@@ -156,6 +156,7 @@ const el = {
   inviteLanList: document.getElementById('invite-lan-list'),
   settingsModal: document.getElementById('settings-modal'),
   settingsForm: document.getElementById('settings-form'),
+  btnResetLocks: document.getElementById('btn-reset-locks'),
   btnAiOptimize: document.getElementById('btn-ai-optimize'),
   aiModal: document.getElementById('ai-optimize-modal'),
   btnCloseAi: document.getElementById('btn-close-ai'),
@@ -378,6 +379,13 @@ function renderDayTabs() {
   ];
 
   el.dayTabs.innerHTML = tabsHtml.join('');
+
+  if (el.btnResetLocks) {
+    const hasLocks =
+      (state.room?.places || []).some((p) => p.pinnedDay >= 1 && p.pinnedDay <= 5) ||
+      (state.itinerary?.days || []).some((d) => d.isManualOrder);
+    el.btnResetLocks.classList.toggle('hidden', !hasLocks);
+  }
 }
 
 function getMemberMeta(name) {
@@ -965,6 +973,8 @@ function handleTripUpdated(data) {
       showToast(`✨ ${data.actor} 將 Day ${data.day} 恢復為自動最佳排序`);
     } else if (data.action === 'ai_applied') {
       showToast(`✨ ${data.actor} 套用了 AI 智慧重排建議！`);
+    } else if (data.action === 'locks_reset') {
+      showToast(`🔓 ${data.actor} 已解除所有鎖定並恢復自動最佳排序`);
     } else if (data.action === 'place_updated' || data.action === 'settings_updated') {
       showToast(`🔄 ${data.actor} 更新了行程，已重新最佳化順序`);
     }
@@ -1299,11 +1309,13 @@ function openAiOptimizeModal(result) {
 
   const placeById = new Map((state.room?.places || []).map((p) => [String(p.id), p]));
   const schedule = result?.optimized_schedule || {};
-  el.aiSchedulePreview.innerHTML = DAY_META.map((meta) => {
+  const dayCardsHtml = DAY_META.map((meta) => {
     const ids = Array.isArray(schedule[String(meta.day)]) ? schedule[String(meta.day)] : [];
+    const emptyText =
+      meta.day === 5 ? '🛫 返程日（前往成田機場，不排景點）' : '無排定景點';
     const stopsHtml =
       ids.length === 0
-        ? '<span class="ai-preview-empty">無排定景點</span>'
+        ? `<span class="ai-preview-empty">${emptyText}</span>`
         : ids
             .map((id, idx) => {
               const p = placeById.get(String(id));
@@ -1326,6 +1338,28 @@ function openAiOptimizeModal(result) {
       </div>
     `;
   }).join('');
+
+  const unscheduledIds = Array.isArray(result?.unscheduled) ? result.unscheduled : [];
+  const unscheduledHtml =
+    unscheduledIds.length > 0
+      ? `<div class="ai-preview-day ai-preview-unscheduled">
+           <div class="ai-preview-day-header">
+             <span>⚠️ 備選清單（本趟時間較滿／重複景點，將保留於備選不刪除）</span>
+             <span class="ai-preview-count">${unscheduledIds.length} 點</span>
+           </div>
+           <div class="ai-preview-stops">
+             ${unscheduledIds
+               .map((id) => {
+                 const p = placeById.get(String(id));
+                 if (!p) return '';
+                 return `<span class="ai-preview-stop">${escapeHtml(p.name)}</span>`;
+               })
+               .join('')}
+           </div>
+         </div>`
+      : '';
+
+  el.aiSchedulePreview.innerHTML = dayCardsHtml + unscheduledHtml;
 
   el.aiModal.classList.remove('hidden');
 }
@@ -1366,6 +1400,7 @@ async function applyPendingAiSchedule() {
         method: 'POST',
         body: JSON.stringify({
           optimized_schedule: state.pendingAiResult.optimized_schedule,
+          unscheduled: state.pendingAiResult.unscheduled || [],
           updatedBy: state.currentUser?.name || '旅伴',
         }),
       }
@@ -1383,6 +1418,36 @@ async function applyPendingAiSchedule() {
   }
 }
 
+async function resetAllLocks() {
+  if (!el.btnResetLocks || state.isReordering) return;
+  if (!window.confirm('確定要解除所有景點的「鎖定天數」與「手動順序」，交回系統自動最佳分配嗎？\n（不會刪除任何景點，Day 5 返程日將自動清空。）')) {
+    return;
+  }
+  state.isReordering = true;
+  el.btnResetLocks.disabled = true;
+  try {
+    const data = await apiJson(
+      `/api/rooms/${encodeURIComponent(roomId)}/reset-locks`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          updatedBy: state.currentUser?.name || '旅伴',
+        }),
+      }
+    );
+    state.room = data.room;
+    state.itinerary = data.itinerary;
+    state.highlightPlaceId = null;
+    renderAll({ fitMap: true });
+    showToast('🔓 已解除所有鎖定並恢復自動最佳排序！', 'success');
+  } catch (err) {
+    showToast(err.message || '解除鎖定失敗', 'error');
+  } finally {
+    state.isReordering = false;
+    el.btnResetLocks.disabled = false;
+  }
+}
+
 function bindEvents() {
   // Topbar buttons
   document.getElementById('btn-switch-user').addEventListener('click', () => openJoinModal(true));
@@ -1390,7 +1455,8 @@ function bindEvents() {
   document.getElementById('btn-settings').addEventListener('click', openSettingsModal);
   document.getElementById('btn-edit-hotel').addEventListener('click', openHotelModal);
 
-  // AI optimize button & modal
+  // Reset locks & AI optimize button & modal
+  el.btnResetLocks?.addEventListener('click', resetAllLocks);
   el.btnAiOptimize.addEventListener('click', triggerAiOptimize);
   el.btnCloseAi.addEventListener('click', closeAiModal);
   el.btnAiCancel.addEventListener('click', closeAiModal);
