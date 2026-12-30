@@ -11,6 +11,10 @@ import {
 } from './lib/free-map-apis.mjs';
 import { parseGoogleMapsInput } from './lib/gmap-parser.mjs';
 import {
+  applyAiScheduleToRoom,
+  runAiOptimize,
+} from './lib/ai-optimizer.mjs';
+import {
   DEFAULT_HOTEL,
   DEFAULT_SCHEDULE,
   optimizeItinerary,
@@ -186,6 +190,8 @@ class TripStore {
 export function createServer({
   dataFile = DEFAULT_DATA_FILE,
   fetchImpl = globalThis.fetch,
+  geminiApiKey = process.env.GEMINI_API_KEY,
+  geminiModel = process.env.GEMINI_MODEL,
 } = {}) {
   const store = new TripStore(dataFile);
   // roomId -> Set<{ res, memberName, pingTimer }>
@@ -328,6 +334,39 @@ export function createServer({
           return sendJson(res, 200, { place });
         } catch (err) {
           return sendJson(res, 400, { error: err.message || '無法解析 Google Maps 地點' });
+        }
+      }
+
+      // --- POST /api/ai-optimize ---
+      if (method === 'POST' && pathname === '/api/ai-optimize') {
+        const body = await readJsonBody(req);
+        let targetRoom = null;
+        let targetItinerary = null;
+        if (body?.roomId) {
+          const rId = sanitizeRoomId(body.roomId);
+          targetRoom = store.getOrCreateRoom(rId);
+          targetItinerary = optimizeItinerary(targetRoom);
+        } else if (body?.room && typeof body.room === 'object') {
+          targetRoom = body.room;
+          targetItinerary = optimizeItinerary(targetRoom);
+        }
+
+        if (!targetRoom) {
+          return sendJson(res, 400, { error: '請提供有效的房間代碼 (roomId) 或行程資料' });
+        }
+
+        try {
+          const result = await runAiOptimize(targetRoom, targetItinerary, {
+            apiKey: geminiApiKey,
+            model: geminiModel || undefined,
+            fetchImpl,
+          });
+          return sendJson(res, 200, result);
+        } catch (err) {
+          return sendJson(res, err?.status || 502, {
+            error: err?.message || 'AI 行程健檢失敗，請稍後再試',
+            code: err?.code || 'AI_ERROR',
+          });
         }
       }
 
@@ -708,6 +747,25 @@ export function createServer({
             action: 'day_reordered',
             day: dayNum,
             highlightPlaceId: body.highlightPlaceId || validIds[0],
+          });
+          broadcast(roomId, 'trip_updated', payload);
+          return sendJson(res, 200, payload);
+        }
+
+        // POST /api/rooms/:roomId/apply-ai-schedule
+        if (method === 'POST' && subPath === '/apply-ai-schedule') {
+          const body = await readJsonBody(req);
+          if (!body?.optimized_schedule || typeof body.optimized_schedule !== 'object') {
+            return sendJson(res, 400, { error: '請提供有效的 optimized_schedule 排序資料' });
+          }
+
+          const applied = applyAiScheduleToRoom(room, body.optimized_schedule);
+          store.saveRoom(room);
+          const actor = String(body.updatedBy || '同伴').trim().slice(0, 40) || '同伴';
+          const payload = buildRoomPayload(room, {
+            actor,
+            action: 'ai_applied',
+            optimizedSchedule: applied,
           });
           broadcast(roomId, 'trip_updated', payload);
           return sendJson(res, 200, payload);

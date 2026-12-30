@@ -6,6 +6,10 @@ import {
 } from '../lib/free-map-apis.mjs';
 import { parseGoogleMapsInput } from '../lib/gmap-parser.mjs';
 import {
+  applyAiScheduleToRoom,
+  runAiOptimize,
+} from '../lib/ai-optimizer.mjs';
+import {
   DEFAULT_HOTEL,
   DEFAULT_SCHEDULE,
   optimizeItinerary,
@@ -482,6 +486,25 @@ export class TripRoomDO extends DurableObject {
     return { status: 200, body: payload };
   }
 
+  async applyAiSchedule(roomId, body = {}) {
+    if (!body?.optimized_schedule || typeof body.optimized_schedule !== 'object') {
+      return { status: 400, body: { error: '請提供有效的 optimized_schedule 排序資料' } };
+    }
+
+    const room = this._getOrCreateRoom(roomId);
+    const applied = applyAiScheduleToRoom(room, body.optimized_schedule);
+    this._saveRoom(room);
+
+    const actor = String(body.updatedBy || '同伴').trim().slice(0, 40) || '同伴';
+    const payload = this._buildRoomPayload(room, {
+      actor,
+      action: 'ai_applied',
+      optimizedSchedule: applied,
+    });
+    this._broadcast('trip_updated', payload);
+    return { status: 200, body: payload };
+  }
+
   async fetch(request) {
     const upgradeHeader = request.headers.get('Upgrade');
     if (!upgradeHeader || upgradeHeader.toLowerCase() !== 'websocket') {
@@ -646,6 +669,50 @@ export default {
         }
       }
 
+      // --- POST /api/ai-optimize ---
+      if (method === 'POST' && pathname === '/api/ai-optimize') {
+        let body;
+        try {
+          body = await readJsonBody(request);
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 400);
+        }
+
+        let targetRoom = null;
+        let targetItinerary = null;
+        if (body?.roomId) {
+          const roomId = sanitizeRoomId(body.roomId);
+          const stub = env.TRIP_ROOMS.getByName(roomId);
+          const res = await stub.getRoom(roomId);
+          targetRoom = res.body?.room || null;
+          targetItinerary = res.body?.itinerary || null;
+        } else if (body?.room && typeof body.room === 'object') {
+          targetRoom = body.room;
+          targetItinerary = optimizeItinerary(targetRoom);
+        }
+
+        if (!targetRoom) {
+          return jsonResponse({ error: '請提供有效的房間代碼 (roomId) 或行程資料' }, 400);
+        }
+
+        try {
+          const result = await runAiOptimize(targetRoom, targetItinerary, {
+            apiKey: env.GEMINI_API_KEY,
+            model: env.GEMINI_MODEL || undefined,
+            fetchImpl: globalThis.fetch.bind(globalThis),
+          });
+          return jsonResponse(result, 200);
+        } catch (err) {
+          return jsonResponse(
+            {
+              error: err?.message || 'AI 行程健檢失敗，請稍後再試',
+              code: err?.code || 'AI_ERROR',
+            },
+            err?.status || 502
+          );
+        }
+      }
+
       // --- Room APIs: /api/rooms/:roomId/... ---
       const roomMatch = pathname.match(/^\/api\/rooms\/([^/]+)(\/.*)?$/);
       if (roomMatch) {
@@ -715,6 +782,17 @@ export default {
             return jsonResponse({ error: err.message }, 400);
           }
           const res = await stub.reorderDay(roomId, Number(dayOrderMatch[1]), body);
+          return jsonResponse(res.body, res.status);
+        }
+
+        if (method === 'POST' && subPath === '/apply-ai-schedule') {
+          let body;
+          try {
+            body = await readJsonBody(request);
+          } catch (err) {
+            return jsonResponse({ error: err.message }, 400);
+          }
+          const res = await stub.applyAiSchedule(roomId, body);
           return jsonResponse(res.body, res.status);
         }
 

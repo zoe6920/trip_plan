@@ -21,6 +21,12 @@ import {
   reverseGeocodeFree,
   searchFreePlaces,
 } from '../lib/free-map-apis.mjs';
+import {
+  DEFAULT_GEMINI_MODEL,
+  applyAiScheduleToRoom,
+  buildCompactAiPayload,
+  runAiOptimize,
+} from '../lib/ai-optimizer.mjs';
 import { createServer } from '../server.mjs';
 
 /**
@@ -854,5 +860,272 @@ describe('Free Map APIs Client (Photon, Nominatim, OSRM)', () => {
     );
     assert.equal(failed.fallback, true);
     assert.equal(failed.coordinates, null);
+  });
+});
+
+describe('AI Itinerary Audit & Smart Reorder (Gemini Hybrid)', () => {
+  it('builds a token-minimized payload without bulky fields while keeping required metadata', () => {
+    const room = {
+      hotel: { name: '上野飯店', lat: 35.7125, lng: 139.7768 },
+      members: [{ name: 'Zoe' }, { name: '亮' }],
+      places: [
+        {
+          id: 'p1',
+          name: '淺草寺',
+          lat: 35.714765,
+          lng: 139.796655,
+          durationMin: 90,
+          openingHours: '06:00-17:00',
+          addedBy: 'Zoe',
+          pinnedDay: 2,
+          timePref: 'morning',
+          category: '文化體驗',
+          googleMapsUrl: 'https://maps.google.com/?q=35.7148,139.7967',
+          votes: ['Zoe', '亮'],
+          createdAt: '2026-12-01T00:00:00Z',
+        },
+        {
+          id: 'p2',
+          name: '銀座鴨そば',
+          lat: 35.669261,
+          lng: 139.764429,
+          durationMin: 60,
+          addedBy: '亮',
+          pinnedDay: null,
+          timePref: 'afternoon',
+          category: '美食',
+        },
+      ],
+    };
+
+    const itinerary = optimizeItinerary(room);
+    const compact = buildCompactAiPayload(room, itinerary);
+
+    assert.ok(compact.trip.arrival.includes('16:20'));
+    assert.ok(compact.trip.departure.includes('12:10'));
+    assert.equal(compact.trip.hotel.name, '上野飯店');
+    assert.deepEqual(compact.trip.members, ['Zoe', '亮']);
+    assert.equal(compact.places.length, 2);
+
+    const p1 = compact.places[0];
+    assert.equal(p1.id, 'p1');
+    assert.equal(p1.name, '淺草寺');
+    assert.equal(p1.duration, 90);
+    assert.equal(p1.opening_hours, '06:00-17:00');
+    assert.equal(p1.added_by, 'Zoe');
+    assert.equal(p1.locked_day, 2);
+    assert.equal(p1.time_preference, 'morning');
+    assert.ok(p1.current_slot.startsWith('Day'));
+    assert.equal(p1.googleMapsUrl, undefined);
+    assert.equal(p1.votes, undefined);
+    assert.equal(p1.createdAt, undefined);
+
+    const p2 = compact.places[1];
+    assert.equal(p2.opening_hours, undefined);
+    assert.equal(p2.locked_day, null);
+  });
+
+  it('calls Gemini 2.5 Flash with Structured Outputs, ignores thought parts, strips invalid IDs, and hard-enforces locked_day', async () => {
+    const room = {
+      hotel: { name: '上野飯店', lat: 35.7125, lng: 139.7768 },
+      members: [{ name: 'Zoe' }, { name: '亮' }],
+      places: [
+        { id: 'p-locked', name: '淺草寺', lat: 35.7148, lng: 139.7967, durationMin: 90, pinnedDay: 2, addedBy: 'Zoe' },
+        { id: 'p-free', name: '銀座鴨そば', lat: 35.6693, lng: 139.7644, durationMin: 60, pinnedDay: null, addedBy: '亮' },
+      ],
+    };
+    const itinerary = optimizeItinerary(room);
+
+    let capturedUrl = '';
+    let capturedHeaders = null;
+    let capturedBody = null;
+    const mockFetch = async (url, init) => {
+      capturedUrl = String(url);
+      capturedHeaders = init?.headers;
+      capturedBody = JSON.parse(init?.body || '{}');
+      return {
+        ok: true,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { thought: true, text: '內部推理思考過程...' },
+                  {
+                    text: JSON.stringify({
+                      warnings: ['銀座鴨そば建議排在午餐時段。'],
+                      optimized_schedule: {
+                        '1': [],
+                        '2': ['hallucinated-id'],
+                        // Deliberately violate locked_day by putting p-locked in Day 4
+                        '3': ['p-free'],
+                        '4': ['p-locked', 'p-free'],
+                        '5': [],
+                      },
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+          usageMetadata: {
+            promptTokenCount: 510,
+            candidatesTokenCount: 120,
+            thoughtsTokenCount: 200,
+            totalTokenCount: 830,
+          },
+        }),
+      };
+    };
+
+    const result = await runAiOptimize(room, itinerary, {
+      apiKey: 'secret-test-key',
+      fetchImpl: mockFetch,
+    });
+
+    assert.ok(capturedUrl.includes(`/${DEFAULT_GEMINI_MODEL}:generateContent`));
+    assert.ok(!capturedUrl.includes('secret-test-key'), 'API key must not appear in URL query');
+    assert.equal(capturedHeaders['x-goog-api-key'], 'secret-test-key');
+    assert.equal(capturedBody.generationConfig.responseMimeType, 'application/json');
+    assert.equal(capturedBody.generationConfig.responseSchema.type, 'OBJECT');
+
+    assert.deepEqual(result.warnings, ['銀座鴨そば建議排在午餐時段。']);
+    assert.deepEqual(result.optimized_schedule['2'], ['p-locked'], 'locked_day must be hard-enforced');
+    assert.deepEqual(result.optimized_schedule['3'], ['p-free']);
+    assert.deepEqual(result.optimized_schedule['4'], [], 'duplicate/violated IDs must be stripped');
+    assert.equal(result.usage.totalTokenCount, 830);
+  });
+
+  it('rejects cleanly with 503 MISSING_API_KEY when GEMINI_API_KEY is missing', async () => {
+    const room = {
+      hotel: { name: '上野飯店', lat: 35.7125, lng: 139.7768 },
+      places: [{ id: 'p1', name: '淺草寺', lat: 35.7148, lng: 139.7967, durationMin: 90 }],
+    };
+
+    await assert.rejects(
+      () => runAiOptimize(room, optimizeItinerary(room), { apiKey: '' }),
+      (err) => err.status === 503 && err.code === 'MISSING_API_KEY'
+    );
+  });
+
+  it('handles POST /api/ai-optimize and POST /api/rooms/:roomId/apply-ai-schedule end-to-end', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tokyo-ai-test-'));
+    const dataFile = path.join(tmpDir, 'trips.json');
+
+    const mockGeminiFetch = async (url) => {
+      if (String(url).includes('generativelanguage.googleapis.com')) {
+        return {
+          ok: true,
+          json: async () => ({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        warnings: ['建議將淺草寺與晴空塔排在同一天避免折返。'],
+                        optimized_schedule: {
+                          '1': [],
+                          '2': [],
+                          '3': [],
+                          '4': [],
+                          '5': [],
+                        },
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+            usageMetadata: { totalTokenCount: 420 },
+          }),
+        };
+      }
+      return { ok: false, status: 404 };
+    };
+
+    const serverWithKey = createServer({
+      dataFile,
+      fetchImpl: mockGeminiFetch,
+      geminiApiKey: 'test-key-never-expose',
+    });
+    const serverNoKey = createServer({
+      dataFile,
+      fetchImpl: mockGeminiFetch,
+      geminiApiKey: '',
+    });
+
+    try {
+      const p1 = (
+        await invokeServer(serverWithKey, 'POST', '/api/rooms/ai-room/places', {
+          name: '淺草寺',
+          lat: 35.714765,
+          lng: 139.796655,
+          durationMin: 90,
+          addedBy: 'Zoe',
+        })
+      ).json().place;
+      const p2 = (
+        await invokeServer(serverWithKey, 'POST', '/api/rooms/ai-room/places', {
+          name: '東京晴空塔',
+          lat: 35.710063,
+          lng: 139.8107,
+          durationMin: 120,
+          addedBy: '亮',
+        })
+      ).json().place;
+
+      // Without API key -> 503
+      const noKeyRes = await invokeServer(serverNoKey, 'POST', '/api/ai-optimize', {
+        roomId: 'ai-room',
+      });
+      assert.equal(noKeyRes.status, 503);
+      assert.equal(noKeyRes.json().code, 'MISSING_API_KEY');
+
+      // With API key -> 200 and no API key leaked
+      const aiRes = await invokeServer(serverWithKey, 'POST', '/api/ai-optimize', {
+        roomId: 'ai-room',
+      });
+      assert.equal(aiRes.status, 200);
+      assert.ok(!aiRes.text.includes('test-key-never-expose'));
+      assert.equal(aiRes.json().warnings[0], '建議將淺草寺與晴空塔排在同一天避免折返。');
+
+      // Apply AI schedule -> pins Day 2 in order [p2, p1] and recalculates distances/times
+      const applyRes = await invokeServer(
+        serverWithKey,
+        'POST',
+        '/api/rooms/ai-room/apply-ai-schedule',
+        {
+          optimized_schedule: { '1': [], '2': [p2.id, p1.id], '3': [], '4': [], '5': [] },
+          updatedBy: 'Zoe',
+        }
+      );
+      assert.equal(applyRes.status, 200);
+      const applyData = applyRes.json();
+      const day2 = applyData.itinerary.days.find((d) => d.day === 2);
+      assert.deepEqual(day2.stops.map((s) => s.id), [p2.id, p1.id]);
+      assert.equal(day2.isManualOrder, true);
+      assert.ok(day2.totalTravelMin > 0);
+      assert.ok(day2.stops[0].endMin < day2.stops[1].startMin);
+      assert.deepEqual(applyData.room.dayOrders['2'], [p2.id, p1.id]);
+
+      // Sanity check shared mutation helper preserves unmentioned unpinned place
+      const sampleRoom = {
+        places: [
+          { id: 'a', pinnedDay: null },
+          { id: 'b', pinnedDay: 3 },
+          { id: 'c', pinnedDay: null },
+        ],
+        dayOrders: {},
+      };
+      applyAiScheduleToRoom(sampleRoom, { '1': ['a'], '2': [], '3': [], '4': [], '5': [] });
+      assert.equal(sampleRoom.places.find((p) => p.id === 'a').pinnedDay, 1);
+      assert.equal(sampleRoom.places.find((p) => p.id === 'b').pinnedDay, 3);
+      assert.equal(sampleRoom.places.find((p) => p.id === 'c').pinnedDay, null);
+    } finally {
+      serverWithKey.close();
+      serverNoKey.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

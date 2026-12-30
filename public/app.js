@@ -58,6 +58,8 @@ const state = {
   quickExpanded: true,
   pickMode: null,
   isReordering: false,
+  isAiLoading: false,
+  pendingAiResult: null,
   realtimeMode: 'sse',
   eventSource: null,
   ws: null,
@@ -154,6 +156,14 @@ const el = {
   inviteLanList: document.getElementById('invite-lan-list'),
   settingsModal: document.getElementById('settings-modal'),
   settingsForm: document.getElementById('settings-form'),
+  btnAiOptimize: document.getElementById('btn-ai-optimize'),
+  aiModal: document.getElementById('ai-optimize-modal'),
+  btnCloseAi: document.getElementById('btn-close-ai'),
+  aiMetaBadge: document.getElementById('ai-meta-badge'),
+  aiWarningsList: document.getElementById('ai-warnings-list'),
+  aiSchedulePreview: document.getElementById('ai-schedule-preview'),
+  btnAiCancel: document.getElementById('btn-ai-cancel'),
+  btnAiApply: document.getElementById('btn-ai-apply'),
   toastContainer: document.getElementById('toast-container'),
 };
 
@@ -953,6 +963,8 @@ function handleTripUpdated(data) {
       showToast(`🔀 ${data.actor} 調整了 Day ${data.day} 的行程順序`);
     } else if (data.action === 'day_order_reset') {
       showToast(`✨ ${data.actor} 將 Day ${data.day} 恢復為自動最佳排序`);
+    } else if (data.action === 'ai_applied') {
+      showToast(`✨ ${data.actor} 套用了 AI 智慧重排建議！`);
     } else if (data.action === 'place_updated' || data.action === 'settings_updated') {
       showToast(`🔄 ${data.actor} 更新了行程，已重新最佳化順序`);
     }
@@ -1256,12 +1268,136 @@ function parseTimeToMin(hhmm) {
   return h * 60 + m;
 }
 
+function closeAiModal() {
+  state.pendingAiResult = null;
+  el.aiModal.classList.add('hidden');
+}
+
+function openAiOptimizeModal(result) {
+  state.pendingAiResult = result;
+
+  const modelLabel = result?.model || 'gemini-2.5-flash';
+  const totalTokens = Number(result?.usage?.totalTokenCount || 0);
+  el.aiMetaBadge.textContent =
+    totalTokens > 0
+      ? `${modelLabel} · ${totalTokens.toLocaleString()} tokens`
+      : modelLabel;
+  el.aiMetaBadge.classList.remove('hidden');
+
+  const warnings = Array.isArray(result?.warnings) ? result.warnings : [];
+  if (warnings.length === 0) {
+    el.aiWarningsList.innerHTML =
+      '<li class="ai-warning-item ai-warning-ok">✅ 目前行程整體相當順暢，沒有發現明顯衝突或折返跑。</li>';
+  } else {
+    el.aiWarningsList.innerHTML = warnings
+      .map((w) => {
+        const cleaned = String(w || '').replace(/^[•\-*]\s*/, '').trim();
+        return `<li class="ai-warning-item">${escapeHtml(cleaned)}</li>`;
+      })
+      .join('');
+  }
+
+  const placeById = new Map((state.room?.places || []).map((p) => [String(p.id), p]));
+  const schedule = result?.optimized_schedule || {};
+  el.aiSchedulePreview.innerHTML = DAY_META.map((meta) => {
+    const ids = Array.isArray(schedule[String(meta.day)]) ? schedule[String(meta.day)] : [];
+    const stopsHtml =
+      ids.length === 0
+        ? '<span class="ai-preview-empty">無排定景點</span>'
+        : ids
+            .map((id, idx) => {
+              const p = placeById.get(String(id));
+              if (!p) return '';
+              const lockIcon = p.pinnedDay >= 1 && p.pinnedDay <= 5 ? ' 🔒' : '';
+              return `<span class="ai-preview-stop"><strong>${idx + 1}.</strong> ${escapeHtml(
+                p.name
+              )}${lockIcon}</span>`;
+            })
+            .join('');
+
+    return `
+      <div class="ai-preview-day">
+        <div class="ai-preview-day-header">
+          <span class="day-tab-dot" style="background:${meta.color}"></span>
+          <span>Day ${meta.day} · ${escapeHtml(meta.date)} (${escapeHtml(meta.weekday)})</span>
+          <span class="ai-preview-count">${ids.length} 點</span>
+        </div>
+        <div class="ai-preview-stops">${stopsHtml}</div>
+      </div>
+    `;
+  }).join('');
+
+  el.aiModal.classList.remove('hidden');
+}
+
+async function triggerAiOptimize() {
+  if (state.isAiLoading) return;
+  if ((state.room?.places || []).length === 0) {
+    showToast('請先加入至少 1 個景點再進行 AI 行程健檢', 'error');
+    return;
+  }
+
+  state.isAiLoading = true;
+  el.btnAiOptimize.disabled = true;
+  el.btnAiOptimize.textContent = '⏳ AI 分析行程中…';
+  try {
+    const data = await apiJson('/api/ai-optimize', {
+      method: 'POST',
+      body: JSON.stringify({ roomId }),
+    });
+    openAiOptimizeModal(data);
+  } catch (err) {
+    showToast(err.message || 'AI 行程健檢失敗，請稍後再試', 'error');
+  } finally {
+    state.isAiLoading = false;
+    el.btnAiOptimize.disabled = false;
+    el.btnAiOptimize.textContent = '✨ AI 行程健檢 / 智慧重排';
+  }
+}
+
+async function applyPendingAiSchedule() {
+  if (!state.pendingAiResult?.optimized_schedule) return;
+  el.btnAiApply.disabled = true;
+  el.btnAiApply.textContent = '套用中…';
+  try {
+    const data = await apiJson(
+      `/api/rooms/${encodeURIComponent(roomId)}/apply-ai-schedule`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          optimized_schedule: state.pendingAiResult.optimized_schedule,
+          updatedBy: state.currentUser?.name || '旅伴',
+        }),
+      }
+    );
+    state.room = data.room;
+    state.itinerary = data.itinerary;
+    closeAiModal();
+    renderAll({ fitMap: true });
+    showToast('✨ 已套用 AI 建議排序，距離與車程已重新計算！', 'success');
+  } catch (err) {
+    showToast(err.message || '套用 AI 建議排序失敗', 'error');
+  } finally {
+    el.btnAiApply.disabled = false;
+    el.btnAiApply.textContent = '✅ 套用 AI 建議排序';
+  }
+}
+
 function bindEvents() {
   // Topbar buttons
   document.getElementById('btn-switch-user').addEventListener('click', () => openJoinModal(true));
   document.getElementById('btn-invite').addEventListener('click', openInviteModal);
   document.getElementById('btn-settings').addEventListener('click', openSettingsModal);
   document.getElementById('btn-edit-hotel').addEventListener('click', openHotelModal);
+
+  // AI optimize button & modal
+  el.btnAiOptimize.addEventListener('click', triggerAiOptimize);
+  el.btnCloseAi.addEventListener('click', closeAiModal);
+  el.btnAiCancel.addEventListener('click', closeAiModal);
+  el.btnAiApply.addEventListener('click', applyPendingAiSchedule);
+  el.aiModal.addEventListener('click', (e) => {
+    if (e.target === el.aiModal) closeAiModal();
+  });
 
   // Join modal
   el.btnCloseJoin.addEventListener('click', () => el.joinModal.classList.add('hidden'));

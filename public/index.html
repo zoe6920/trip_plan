@@ -189,8 +189,13 @@
         <!-- Summary Metrics -->
         <div id="summary-strip" class="summary-strip"></div>
 
-        <!-- Day Filter Tabs -->
-        <div id="day-tabs" class="day-tabs" role="tablist"></div>
+        <!-- Day Filter Tabs + AI Audit Button -->
+        <div class="itinerary-toolbar">
+          <div id="day-tabs" class="day-tabs" role="tablist"></div>
+          <button id="btn-ai-optimize" class="btn btn-ai btn-sm" type="button">
+            ✨ AI 行程健檢 / 智慧重排
+          </button>
+        </div>
 
         <!-- Empty State -->
         <div id="empty-state" class="empty-state hidden">
@@ -412,6 +417,37 @@
           <button class="btn btn-primary btn-full" type="submit">儲存設定並重新最佳化排序</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- AI Itinerary Audit & Smart Reorder Modal -->
+  <div id="ai-optimize-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ai-modal-title">
+    <div class="modal-card modal-card-lg">
+      <div class="modal-header">
+        <div class="ai-modal-title-group">
+          <h2 id="ai-modal-title">✨ AI 行程健檢與智慧重排</h2>
+          <span id="ai-meta-badge" class="ai-meta-badge hidden"></span>
+        </div>
+        <button id="btn-close-ai" class="modal-close" type="button" aria-label="關閉">✕</button>
+      </div>
+      <p class="modal-desc">
+        由 Gemini Flash 針對營業時間、地理折返、用餐時段、重複景點與分頭行動進行語意健檢；套用後會自動交由內建演算法重算所有距離與交通時間。
+      </p>
+
+      <div class="ai-modal-section">
+        <h3 class="ai-section-title">🩺 行程健檢與調整建議</h3>
+        <ul id="ai-warnings-list" class="ai-warnings-list"></ul>
+      </div>
+
+      <div class="ai-modal-section">
+        <h3 class="ai-section-title">🗓️ AI 建議每日順序預覽</h3>
+        <div id="ai-schedule-preview" class="ai-schedule-preview"></div>
+      </div>
+
+      <div class="modal-footer-row">
+        <button id="btn-ai-cancel" class="btn btn-outline" type="button">取消</button>
+        <button id="btn-ai-apply" class="btn btn-primary" type="button">✅ 套用 AI 建議排序</button>
+      </div>
     </div>
   </div>
 
