@@ -1276,7 +1276,7 @@ function closeAiModal() {
 function openAiOptimizeModal(result) {
   state.pendingAiResult = result;
 
-  const modelLabel = result?.model || 'gemini-2.5-flash';
+  const modelLabel = result?.model || 'gemini-3.5-flash-lite';
   const totalTokens = Number(result?.usage?.totalTokenCount || 0);
   el.aiMetaBadge.textContent =
     totalTokens > 0
